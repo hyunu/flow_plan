@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
@@ -23,6 +23,7 @@ from app.models.entities import (
     Project,
     ProjectCalendar,
     ProjectCalendarEntry,
+    ScheduleChange,
     Task,
     TaskDependency,
     User,
@@ -110,7 +111,10 @@ def _aggregate_parents(tasks: list[Task]) -> None:
             parent.plan_end = end
 
 
-def compute_project_schedule(db: Session, project: Project, today: date | None = None) -> ScheduleResult:
+def _engine_inputs(
+    db: Session, project: Project
+) -> tuple[list[EngineTaskInput], list[tuple[int, int, str, int]], WorkingCalendar, dict[int, UserCalendarSpec]]:
+    """DB 상태를 엔진 입력으로 변환한다. (시뮬레이션도 같은 입력을 재사용한다)"""
     tasks = db.query(Task).filter_by(project_id=project.id, is_deleted=False).all()
     deps = db.query(TaskDependency).join(Task, TaskDependency.successor_id == Task.id).filter(
         Task.project_id == project.id
@@ -159,7 +163,30 @@ def compute_project_schedule(db: Session, project: Project, today: date | None =
         )
 
     dep_tuples = [(d.predecessor_id, d.successor_id, d.dependency_type, d.lag_days) for d in deps]
+    return inputs, dep_tuples, project_cal, user_cals
 
+
+def compute_project_schedule(db: Session, project: Project, today: date | None = None) -> ScheduleResult:
+    inputs, dep_tuples, project_cal, user_cals = _engine_inputs(db, project)
+    return run_schedule_engine(inputs, dep_tuples, project_cal, user_cals, today=today)
+
+
+def simulate_project_schedule(
+    db: Session,
+    project: Project,
+    overrides: dict[int, dict],
+    today: date | None = None,
+) -> ScheduleResult:
+    """DB를 바꾸지 않고 일부 태스크 입력만 바꿔 엔진을 다시 돌린다(what-if 시나리오용).
+
+    overrides: {task_id: {"workload": ..., "plan_end": ..., ...}} — EngineTaskInput 필드명.
+    """
+    inputs, dep_tuples, project_cal, user_cals = _engine_inputs(db, project)
+    for t in inputs:
+        change = overrides.get(t.id)
+        if change:
+            for key, value in change.items():
+                setattr(t, key, value)
     return run_schedule_engine(inputs, dep_tuples, project_cal, user_cals, today=today)
 
 
@@ -222,6 +249,126 @@ def snapshot_forecast(
     return row
 
 
+def _risk_level(score: int) -> str:
+    if score >= 50:
+        return "HIGH"
+    if score >= 20:
+        return "MEDIUM"
+    return "LOW"
+
+
+def build_change_risk(
+    before: ScheduleResult,
+    after: ScheduleResult,
+    affected: list[int],
+    newly_delayed: list[int],
+    delta: int,
+    scenarios: list[dict] | None = None,
+    history: dict | None = None,
+) -> dict:
+    """결정적 변경 리스크(점수·등급·근거 드라이버). LLM 없이 재현 가능하다.
+
+    점수 구성(0~100): 예측 완료 지연(최대 40) + 신규 지연(최대 25)
+    + 예측 임계경로 신규 편입(최대 20) + 30일 내 반복 변경(최대 10). 개선은 감점.
+    """
+    after_by = {t.task_id: t for t in after.tasks}
+    before_by = {t.task_id: t for t in before.tasks}
+    critical_new = [
+        tid
+        for tid in affected
+        if tid in after_by
+        and after_by[tid].forecast_is_critical
+        and not (tid in before_by and before_by[tid].forecast_is_critical)
+    ]
+    drivers: list[dict] = []
+    score = 0
+    if delta > 0:
+        score += min(40, delta * 4)
+        drivers.append({"kind": "finish_slip", "text": f"프로젝트 예측 완료 +{delta}일", "value": delta})
+    elif delta < 0:
+        score -= min(20, abs(delta) * 2)
+        drivers.append({"kind": "finish_gain", "text": f"프로젝트 예측 완료 {delta}일(앞당김)", "value": delta})
+    if newly_delayed:
+        score += min(25, 12 * len(newly_delayed))
+        drivers.append({
+            "kind": "newly_delayed",
+            "text": f"신규 지연 {len(newly_delayed)}건",
+            "value": len(newly_delayed),
+            "task_ids": newly_delayed[:10],
+        })
+    if critical_new:
+        score += min(20, 10 * len(critical_new))
+        drivers.append({
+            "kind": "critical_exposure",
+            "text": f"예측 임계경로 편입 {len(critical_new)}건",
+            "value": len(critical_new),
+            "task_ids": critical_new[:10],
+        })
+    hist = history or {}
+    recent = int(hist.get("task_changes") or 0)
+    if recent >= 3:
+        score += min(10, 3 * recent)
+        drivers.append({
+            "kind": "frequent_changes",
+            "text": f"30일 내 이 태스크 변경 {recent}회",
+            "value": recent,
+        })
+    score = max(0, min(100, int(round(score))))
+    return {
+        "score": score,
+        "level": _risk_level(score),
+        "drivers": drivers,
+        "scenarios": scenarios or [],
+        "history": hist,
+    }
+
+
+CHANGE_HISTORY_DAYS = 30
+
+
+def change_history_stats(db: Session, project_id: int, task_id: int, days: int = CHANGE_HISTORY_DAYS) -> dict:
+    """최근 N일 변경 빈도(결정적 통계). 현재 변경(이미 커밋된 행)도 포함된다."""
+    since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
+    task_changes = db.query(ScheduleChange).filter(
+        ScheduleChange.task_id == task_id, ScheduleChange.changed_at >= since
+    ).count()
+    project_changes = db.query(ScheduleChange).join(Task, ScheduleChange.task_id == Task.id).filter(
+        Task.project_id == project_id, ScheduleChange.changed_at >= since
+    ).count()
+    return {"days": days, "task_changes": task_changes, "project_changes": project_changes}
+
+
+def build_change_scenarios(
+    db: Session,
+    project: Project,
+    task: Task,
+    after_finishes: tuple[date | None, date | None],
+    today: date | None = None,
+) -> list[dict]:
+    """what-if 3점: 현재 / 변경 태스크에 +3일·+7일(8h/일 기준) 작업이 더 걸리면."""
+    base_finish = after_finishes[1]
+    scenarios: list[dict] = [{
+        "key": "base",
+        "label": "현재",
+        "finish": base_finish.isoformat() if base_finish else None,
+        "delta_days": 0,
+    }]
+    base_workload = float(task.workload or 0)
+    for key, label, extra_days in (("slip3", "+3일 더 걸리면", 3), ("slip7", "+7일 더 걸리면", 7)):
+        sim = simulate_project_schedule(
+            db, project, {task.id: {"workload": base_workload + 8.0 * extra_days}}, today=today
+        )
+        finish = display_finishes(db, project, sim)[1]
+        delta = (finish - base_finish).days if finish and base_finish else 0
+        scenarios.append({
+            "key": key,
+            "label": label,
+            "finish": finish.isoformat() if finish else None,
+            "delta_days": delta,
+        })
+    return scenarios
+
+
 def build_change_impact(
     before: ScheduleResult,
     after: ScheduleResult,
@@ -230,11 +377,14 @@ def build_change_impact(
     changed_task_id: int,
     task_before: dict,
     task_after: dict,
+    scenarios: list[dict] | None = None,
+    history: dict | None = None,
 ) -> dict:
     """변경 전/후 엔진 결과를 비교해 영향 딕셔너리를 만든다(CP-03 계약).
 
     - affected: 예측 완료(forecast_finish) 또는 지연일(delay_days)이 달라진 태스크
     - newly_delayed: 그중 지연이 새로 발생(0 → 양수)한 태스크
+    - risk: 결정적 변경 리스크 점수·드라이버·what-if 시나리오·이력 통계
     """
     b_by = {t.task_id: t for t in before.tasks}
     affected: list[int] = []
@@ -255,6 +405,9 @@ def build_change_impact(
         if forecast_before is not None and forecast_after is not None
         else 0
     )
+    risk = build_change_risk(
+        before, after, affected, newly_delayed, delta, scenarios=scenarios, history=history
+    )
     return {
         "changed_task_id": changed_task_id,
         "task_before": task_before,
@@ -268,6 +421,7 @@ def build_change_impact(
         "delay_days_after": after.expected_delay_days,
         "affected_task_ids": affected,
         "newly_delayed_task_ids": newly_delayed,
+        "risk": risk,
     }
 
 

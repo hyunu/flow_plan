@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
@@ -29,6 +29,7 @@ from app.models.entities import (
     Notification,
     ProgressSnapshot,
     Project,
+    ScheduleChange,
     Task,
     User,
     WeeklyReport,
@@ -273,6 +274,52 @@ def build_project_facts(project: Project, result: ScheduleResult, db: Session) -
                 f"- Issue Task#{i.id} [{i.title}]: 현상={i.issue_symptom}, 원인={i.issue_cause}, "
                 f"해결방법={i.issue_solution}, 해결예정일={i.issue_resolve_plan_date}"
             )
+
+    # 최근 일정 변경(최근 14일, 최대 3건) — 변경 전/후 예측과 결정적 리스크.
+    # AI가 "이번 변경이 왜 위험한지"를 근거 있게 설명할 수 있도록 facts에 포함한다.
+    since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=14)
+    changes = (
+        db.query(ScheduleChange)
+        .join(Task, ScheduleChange.task_id == Task.id)
+        .filter(Task.project_id == project.id, ScheduleChange.changed_at >= since)
+        .order_by(ScheduleChange.changed_at.desc())
+        .limit(3)
+        .all()
+    )
+    if changes:
+        lines.append("")
+        lines.append("## 최근 일정 변경 (최근 14일, 결정적 위험 점수)")
+        for c in changes:
+            task = db.get(Task, c.task_id)
+            impact: dict = {}
+            if c.project_impact:
+                try:
+                    impact = json.loads(c.project_impact)
+                except (ValueError, TypeError):
+                    impact = {}
+            parts: list[str] = []
+            if c.before_start != c.after_start:
+                parts.append(f"시작 {c.before_start}→{c.after_start}")
+            if c.before_end != c.after_end:
+                parts.append(f"종료 {c.before_end}→{c.after_end}")
+            if c.before_workload != c.after_workload:
+                parts.append(f"작업량 {c.before_workload}→{c.after_workload}h")
+            if impact:
+                parts.append(
+                    f"예측 완료 {impact.get('forecast_before')}→{impact.get('forecast_after')} "
+                    f"({impact.get('forecast_delta_days')}일)"
+                )
+                parts.append(f"영향 태스크 {len(impact.get('affected_task_ids') or [])}건")
+                risk = impact.get("risk") or {}
+                if risk:
+                    parts.append(f"리스크 {risk.get('level')}({risk.get('score')})")
+                    drivers = [d.get("text") for d in (risk.get("drivers") or []) if d.get("text")][:3]
+                    if drivers:
+                        parts.append("근거=" + ", ".join(drivers))
+            if c.reason:
+                parts.append(f"사유={c.reason}")
+            changed = c.changed_at.strftime("%Y-%m-%d") if c.changed_at else "-"
+            lines.append(f"- {changed} Task#{c.task_id} [{task.title if task else ''}]: " + "; ".join(parts))
     return "\n".join(lines)
 
 
@@ -866,6 +913,7 @@ def analyze_project_risk(db: Session, project: Project) -> AIAnalysis:
             f"{schema}\n"
             f"내용 규칙: 지연 Task {delayed_n}건, Issue {issue_n}건을 반영. "
             "headline에는 예상 완료일과 지연 일수를 넣고, situation에는 진척 Gap과 임계경로 영향을 넣으세요. "
+            "최근 일정 변경 섹션이 있으면 예측 완료 변화와 리스크를 situation/outlook에 반영하세요. "
             "risks 최대 8개(임계경로 지연 우선), recommendations 최대 6개(누가 무엇을 오늘/이번 주에). "
             "**근거 데이터에 없는 숫자·날짜·태스크를 만들지 마세요.** 추측은 type=ai_prediction.\n\n"
             f"{facts}"
@@ -1138,3 +1186,163 @@ def create_forecast(db: Session, project: Project, today: date | None = None) ->
     db.add(forecast)
     db.commit()
     return forecast
+
+# ---------- 변경 리스크 해설 (P2b) ----------
+CHANGE_RISK_ANALYSIS_TYPE = "change_risk"
+
+
+def build_change_facts(change: ScheduleChange, impact: dict) -> str:
+    """일정 변경 1건의 리스크 해설용 근거 텍스트(facts)."""
+    risk = impact.get("risk") or {}
+    lines = [
+        "# 일정 변경",
+        f"- 변경 태스크: Task#{change.task_id}",
+        f"- 변경 시각: {change.changed_at}",
+        f"- 태스크 변경 전: {impact.get('task_before')}",
+        f"- 태스크 변경 후: {impact.get('task_after')}",
+        f"- 프로젝트 예측 완료: {impact.get('forecast_before')} → {impact.get('forecast_after')} "
+        f"(변화 {impact.get('forecast_delta_days')}일)",
+        f"- 예상 지연: {impact.get('delay_days_before')}일 → {impact.get('delay_days_after')}일",
+        f"- 영향 태스크 {len(impact.get('affected_task_ids') or [])}건: {impact.get('affected_task_ids')}",
+        f"- 신규 지연 태스크 {len(impact.get('newly_delayed_task_ids') or [])}건: {impact.get('newly_delayed_task_ids')}",
+    ]
+    if risk:
+        lines.append(f"- 결정적 리스크: {risk.get('level')} ({risk.get('score')}점)")
+        for d in risk.get("drivers") or []:
+            lines.append(f"  · 근거: {d.get('text')}")
+        for s in risk.get("scenarios") or []:
+            lines.append(
+                f"  · 시나리오 {s.get('label')}: 예측 완료 {s.get('finish')} (현재 대비 +{s.get('delta_days')}일)"
+            )
+        h = risk.get("history") or {}
+        lines.append(
+            f"  · 최근 {h.get('days')}일 변경: 이 태스크 {h.get('task_changes')}회 / 프로젝트 {h.get('project_changes')}회"
+        )
+    if change.reason:
+        lines.append(f"- 변경 사유: {change.reason}")
+    return "\n".join(lines)
+
+
+def _deterministic_change_comment(impact: dict) -> str:
+    risk = impact.get("risk") or {}
+    delta = int(impact.get("forecast_delta_days") or 0)
+    parts: list[str] = []
+    if delta > 0:
+        parts.append(f"이 변경으로 프로젝트 예측 완료가 {impact.get('forecast_after')}로 {delta}일 밀렸습니다")
+    elif delta < 0:
+        parts.append(f"이 변경으로 프로젝트 예측 완료가 {impact.get('forecast_after')}로 {-delta}일 앞당겨졌습니다")
+    else:
+        parts.append("프로젝트 예측 완료일은 바뀌지 않았습니다")
+    nd = len(impact.get("newly_delayed_task_ids") or [])
+    if nd:
+        parts.append(f"신규 지연 태스크 {nd}건이 생겼습니다")
+    for s in risk.get("scenarios") or []:
+        if s.get("key") != "base" and s.get("finish"):
+            parts.append(
+                f"{s.get('label')} 예측 완료는 {s.get('finish')}(현재 대비 +{s.get('delta_days')}일)입니다"
+            )
+            break
+    level_ko = {"HIGH": "위험 높음", "MEDIUM": "주의", "LOW": "낮음"}.get(risk.get("level"), "")
+    prefix = f"위험도 {level_ko}({risk.get('score')}점). " if risk else ""
+    return prefix + ". ".join(parts) + "."
+
+
+def get_cached_change_comment(db: Session, project_id: int, change_id: int) -> dict | None:
+    """변경 1건에 대해 캐시된 리스크 해설(AIAnalysis.change_risk)을 돌려준다."""
+    rows = (
+        db.query(AIAnalysis)
+        .filter_by(project_id=project_id, analysis_type=CHANGE_RISK_ANALYSIS_TYPE)
+        .order_by(AIAnalysis.created_at.desc())
+        .limit(200)
+        .all()
+    )
+    for row in rows:
+        try:
+            src = json.loads(row.sources or "{}")
+            if src.get("change_id") != change_id:
+                continue
+            data = json.loads(row.content or "{}")
+        except (ValueError, TypeError):
+            continue
+        comment = data.get("comment")
+        if comment:
+            return {
+                "change_id": change_id,
+                "basis": src.get("basis") or "deterministic",
+                "reason": src.get("reason"),
+                "comment": comment,
+            }
+    return None
+
+
+def generate_change_comment(db: Session, change: ScheduleChange, project: Project, force: bool = False) -> dict:
+    """변경 1건의 리스크 해설을 생성해 AIAnalysis(change_risk)에 캐시한다.
+
+    근거 숫자 보존 검증을 통과한 AI 문장만 basis=ai로 쓰고, 실패하면 결정적 문장으로 폴백한다.
+    """
+    if not force:
+        cached = get_cached_change_comment(db, project.id, change.id)
+        if cached:
+            return cached
+
+    impact: dict = {}
+    if change.project_impact:
+        try:
+            impact = json.loads(change.project_impact)
+        except (ValueError, TypeError):
+            impact = {}
+    fallback = _deterministic_change_comment(impact)
+    comment = fallback
+    basis = "deterministic"
+    reason = "mock"
+    provider = get_ai_provider()
+    if provider.name != "mock" and impact:
+        facts = build_change_facts(change, impact)
+        prompt = (
+            "아래 일정 변경의 영향과 리스크를 팀 관리자에게 2~3문장 한국어로 설명하세요.\n"
+            '출력은 {"comment":"..."} JSON 객체 하나만입니다(코드블록·설명 금지).\n'
+            "근거에 없는 숫자·날짜·태스크를 만들지 마세요. 조치 한 가지를 마지막 문장에 넣으세요.\n\n"
+            f"{facts}"
+        )
+        try:
+            raw = provider.generate(
+                prompt,
+                system="프로젝트 일정 변경 리스크 해설. 결정적 계산만 근거로 사용. 한국어.",
+                max_tokens=500,
+            )
+        except Exception:
+            raw = ""
+        parsed = None
+        if raw:
+            try:
+                data = json.loads(_strip_json_fence(raw))
+                if isinstance(data, dict) and isinstance(data.get("comment"), str):
+                    parsed = data["comment"].strip() or None
+            except (ValueError, TypeError):
+                parsed = None
+        if parsed and _numbers_preserved(facts, parsed):
+            comment = parsed
+            basis = "ai"
+            reason = "ok"
+        else:
+            basis = "deterministic-fallback"
+            if not raw:
+                reason = "no_response"
+            elif not parsed:
+                reason = "parse_error"
+            else:
+                reason = "numbers_mismatch"
+            log.warning("AI 변경 해설 폴백 change=%s reason=%s", change.id, reason)
+
+    row = AIAnalysis(
+        project_id=project.id,
+        analysis_type=CHANGE_RISK_ANALYSIS_TYPE,
+        content=json.dumps({"comment": comment}, ensure_ascii=False),
+        sources=json.dumps(
+            {"change_id": change.id, "task_id": change.task_id, "basis": basis, "reason": reason},
+            ensure_ascii=False,
+        ),
+    )
+    db.add(row)
+    db.commit()
+    return {"change_id": change.id, "basis": basis, "reason": reason, "comment": comment}

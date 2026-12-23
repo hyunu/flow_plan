@@ -201,6 +201,30 @@ class TaskScheduleState(BaseModel):
     workload: float | None = None
 
 
+class ChangeRiskDriver(BaseModel):
+    kind: str
+    text: str
+    value: int | float | None = None
+    task_ids: list[int] = []
+
+
+class ChangeRiskScenario(BaseModel):
+    key: str
+    label: str
+    finish: date | None = None
+    delta_days: int = 0
+
+
+class ChangeRisk(BaseModel):
+    """결정적 변경 리스크(LLM 없이 재현 가능). score 0~100, level LOW/MEDIUM/HIGH."""
+
+    score: int = 0
+    level: str = "LOW"
+    drivers: list[ChangeRiskDriver] = []
+    scenarios: list[ChangeRiskScenario] = []
+    history: dict = {}
+
+
 class ChangeImpact(BaseModel):
     """일정 변경 직후 계산한 영향. 변경 전/후 엔진 결과 비교에서 만든다.
 
@@ -209,6 +233,7 @@ class ChangeImpact(BaseModel):
     - delay_days_* : 프로젝트 예상 지연일(계획 완료 ↔ 예측 완료)
     - affected_task_ids : 예측 완료 또는 지연일이 달라진 태스크
     - newly_delayed_task_ids : 그중 지연이 새로 발생한 태스크
+    - risk : 결정적 변경 리스크 점수·드라이버·what-if 시나리오·이력 통계
     """
 
     changed_task_id: int
@@ -223,6 +248,7 @@ class ChangeImpact(BaseModel):
     delay_days_after: int = 0
     affected_task_ids: list[int] = []
     newly_delayed_task_ids: list[int] = []
+    risk: ChangeRisk | None = None
 
 
 class TaskRead(ORMModel):
@@ -431,6 +457,18 @@ class ScheduleChangeRead(ORMModel):
     reason: str | None = None
     user_opinion: str | None = None
     project_impact: str | None = None
+    # 캐시된 변경 리스크 AI 해설(없으면 null — POST .../risk-comment 로 생성)
+    risk_comment: str | None = None
+    risk_comment_basis: str | None = None
+
+
+class ChangeCommentRead(BaseModel):
+    """변경 1건의 리스크 해설 응답."""
+
+    change_id: int
+    basis: str
+    reason: str | None = None
+    comment: str
 
 
 # ---------- Schedule / Analysis ----------

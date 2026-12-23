@@ -256,3 +256,47 @@ def test_personalize_exposes_ai_meta(db):
     assert meta["basis"] == "deterministic-fallback"
     assert meta["reason"] == "numbers_mismatch"
     assert meta["extra"] == ["2027"]
+
+
+def test_project_facts_include_recent_change_risk(db):
+    """AI 근거(facts)에 최근 일정 변경의 전/후 예측과 결정적 리스크가 포함된다."""
+    import json as _json
+    from app.models.entities import ScheduleChange, Task as TaskModel
+    from app.services.ai_service import build_project_facts
+    from app.services.schedule_service import compute_project_schedule
+
+    project = db.get(Project, 1)
+    task = db.get(TaskModel, 21)
+    user = _owner_of(db, 21) or db.get(User, 1)
+    impact = {
+        "forecast_before": "2027-02-17",
+        "forecast_after": "2027-02-24",
+        "forecast_delta_days": 7,
+        "affected_task_ids": [21, 22],
+        "risk": {
+            "score": 52,
+            "level": "HIGH",
+            "drivers": [
+                {"kind": "finish_slip", "text": "프로젝트 예측 완료 +7일", "value": 7},
+                {"kind": "newly_delayed", "text": "신규 지연 2건", "value": 2},
+            ],
+        },
+    }
+    db.add(ScheduleChange(
+        task_id=task.id,
+        before_start=date(2026, 9, 1), after_start=date(2026, 9, 8),
+        before_end=date(2026, 9, 10), after_end=date(2026, 9, 17),
+        before_workload=40, after_workload=40,
+        changed_by=user.id,
+        reason="테스트 변경",
+        project_impact=_json.dumps(impact, ensure_ascii=False),
+    ))
+    db.commit()
+
+    result = compute_project_schedule(db, project)
+    facts = build_project_facts(project, result, db)
+    assert "## 최근 일정 변경" in facts
+    assert "예측 완료 2027-02-17→2027-02-24 (7일)" in facts
+    assert "리스크 HIGH(52)" in facts
+    assert "프로젝트 예측 완료 +7일" in facts
+    assert "사유=테스트 변경" in facts

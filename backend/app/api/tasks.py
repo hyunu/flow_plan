@@ -16,6 +16,7 @@ from app.models.entities import (
 from app.schemas import (
     AssignmentCreate,
     AssignmentRead,
+    ChangeCommentRead,
     ChangeImpact,
     ProgressUpdateCreate,
     ProgressUpdateRead,
@@ -30,6 +31,8 @@ from app.engine.schedule import TaskResult
 from app.services.schedule_service import (
     apply_engine_progress,
     build_change_impact,
+    build_change_scenarios,
+    change_history_stats,
     compute_project_schedule,
     display_finishes,
     snapshot_forecast,
@@ -279,11 +282,15 @@ def update_task(task_id: int, body: TaskUpdate, db: Session = Depends(get_db), u
     # 변경 전/후 결과 비교 → 영향 저장(이력 project_impact) 및 응답 impact 반환
     impact: ChangeImpact | None = None
     if schedule_changed and change_row is not None and before_result is not None and before_finishes is not None:
+        after_finishes = display_finishes(db, task.project, after_result)
+        # what-if 3점(현재 / +3일 / +7일 추가 작업)과 최근 30일 변경 빈도(결정적 통계)
+        scenarios = build_change_scenarios(db, task.project, task, after_finishes)
+        history = change_history_stats(db, task.project_id, task.id)
         impact_dict = build_change_impact(
             before_result,
             after_result,
             before_finishes,
-            display_finishes(db, task.project, after_result),
+            after_finishes,
             changed_task_id=task.id,
             task_before=task_state_before,
             task_after={
@@ -291,6 +298,8 @@ def update_task(task_id: int, body: TaskUpdate, db: Session = Depends(get_db), u
                 "plan_end": task.plan_end,
                 "workload": task.workload,
             },
+            scenarios=scenarios,
+            history=history,
         )
         change_row.project_impact = json.dumps(impact_dict, ensure_ascii=False, default=str)
         db.commit()
@@ -493,14 +502,39 @@ def list_progress(task_id: int, db: Session = Depends(get_db), user: User = Depe
 
 @router.get("/{task_id}/history", response_model=list[ScheduleChangeRead])
 def task_history(task_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    from app.services.ai_service import get_cached_change_comment
+
     task = _load_task(db, task_id, user)
-    return [
-        ScheduleChangeRead(
-            id=c.id, task_id=c.task_id, before_start=c.before_start, before_end=c.before_end,
-            after_start=c.after_start, after_end=c.after_end, before_workload=c.before_workload,
-            after_workload=c.after_workload, changed_by=c.changed_by,
-            changed_by_name=c.changer.name if c.changer else None, changed_at=c.changed_at,
-            reason=c.reason, user_opinion=c.user_opinion, project_impact=c.project_impact,
+    rows: list[ScheduleChangeRead] = []
+    for c in task.schedule_changes:
+        cached = get_cached_change_comment(db, task.project_id, c.id)
+        rows.append(
+            ScheduleChangeRead(
+                id=c.id, task_id=c.task_id, before_start=c.before_start, before_end=c.before_end,
+                after_start=c.after_start, after_end=c.after_end, before_workload=c.before_workload,
+                after_workload=c.after_workload, changed_by=c.changed_by,
+                changed_by_name=c.changer.name if c.changer else None, changed_at=c.changed_at,
+                reason=c.reason, user_opinion=c.user_opinion, project_impact=c.project_impact,
+                risk_comment=cached["comment"] if cached else None,
+                risk_comment_basis=cached["basis"] if cached else None,
+            )
         )
-        for c in task.schedule_changes
-    ]
+    return rows
+
+
+@router.post("/{task_id}/history/{change_id}/risk-comment", response_model=ChangeCommentRead)
+def task_change_risk_comment(
+    task_id: int,
+    change_id: int,
+    force: bool = Query(False),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """변경 1건의 리스크 AI 해설을 생성(또는 캐시 반환)한다."""
+    from app.services.ai_service import generate_change_comment
+
+    task = _load_task(db, task_id, user)
+    change = db.get(ScheduleChange, change_id)
+    if change is None or change.task_id != task.id:
+        raise HTTPException(status_code=404, detail="변경 이력을 찾을 수 없습니다")
+    return generate_change_comment(db, change, task.project, force=force)

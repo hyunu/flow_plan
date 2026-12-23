@@ -126,3 +126,113 @@ def risk_analysis(project_id: int, db: Session = Depends(get_db), user: User = D
     _compute_or_conflict(db, project_id)  # 충돌 시 409
     analysis = analyze_project_risk(db, project)
     return {"id": analysis.id, "type": analysis.analysis_type, "content": analysis.content}
+
+@router.get("/forecast-accuracy")
+def forecast_accuracy(project_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """예측 정확도 추적: 예측 스냅샷 추이, 실제 완료 대비 오차(MAE·편향), 변경 리스크 적중률.
+
+    - actual_finish: 모든 잎 태스크가 완료(actual_end 있음)일 때만 확정된다.
+    - 리스크 적중: 변경 시점의 예측(forecast_after)보다 이후(현재) 예측이 더 늦어졌는지.
+    """
+    import json
+
+    from app.models.entities import Forecast, ScheduleChange, Task
+    from app.services.schedule_service import display_finishes
+
+    project = get_project_or_403(db, project_id, user)
+    result = compute_project_schedule(db, project)
+    planned_finish, forecast_finish = display_finishes(db, project, result)
+
+    tasks = db.query(Task).filter_by(project_id=project.id, is_deleted=False).all()
+    parent_ids = {t.parent_id for t in tasks if t.parent_id}
+    leaves = [t for t in tasks if t.id not in parent_ids]
+    actual_finish = None
+    if leaves and all(t.status == "completed" and t.actual_end for t in leaves):
+        actual_finish = max(t.actual_end for t in leaves)
+
+    forecasts = (
+        db.query(Forecast)
+        .filter_by(project_id=project.id)
+        .order_by(Forecast.created_at, Forecast.id)
+        .all()
+    )
+    snapshots = [
+        {
+            "created_at": f.created_at.isoformat() if f.created_at else None,
+            "forecast_finish": f.forecast_finish.isoformat() if f.forecast_finish else None,
+            "expected_delay_days": f.expected_delay_days,
+            "basis": f.basis,
+        }
+        for f in forecasts
+    ]
+    mae_days = bias_days = None
+    if actual_finish is not None:
+        errs = [(f.forecast_finish - actual_finish).days for f in forecasts if f.forecast_finish]
+        if errs:
+            mae_days = round(sum(abs(e) for e in errs) / len(errs), 1)
+            bias_days = round(sum(errs) / len(errs), 1)  # +면 예측이 실제보다 늦게(비관적)
+
+    first_finish = forecasts[0].forecast_finish if forecasts else None
+    shift_days = (
+        (forecast_finish - first_finish).days
+        if first_finish is not None and forecast_finish is not None
+        else None
+    )
+
+    changes = (
+        db.query(ScheduleChange)
+        .join(Task, ScheduleChange.task_id == Task.id)
+        .filter(Task.project_id == project.id)
+        .order_by(ScheduleChange.changed_at.desc())
+        .limit(20)
+        .all()
+    )
+    by_level: dict[str, dict[str, int]] = {}
+    items = []
+    for c in changes:
+        if not c.project_impact:
+            continue
+        try:
+            impact = json.loads(c.project_impact)
+        except (ValueError, TypeError):
+            continue
+        risk = impact.get("risk")
+        if not risk:
+            continue
+        fa_raw = impact.get("forecast_after")
+        fa = date.fromisoformat(fa_raw) if isinstance(fa_raw, str) else None
+        slip = (forecast_finish - fa).days if (forecast_finish and fa) else None
+        worsened = bool(slip is not None and slip > 0)
+        level = risk.get("level") or "LOW"
+        bucket = by_level.setdefault(level, {"total": 0, "worsened": 0})
+        bucket["total"] += 1
+        if worsened:
+            bucket["worsened"] += 1
+        items.append({
+            "change_id": c.id,
+            "task_id": c.task_id,
+            "changed_at": c.changed_at.isoformat() if c.changed_at else None,
+            "level": level,
+            "score": risk.get("score"),
+            "forecast_after": fa_raw,
+            "later_slip_days": slip,
+            "worsened": worsened,
+        })
+
+    return {
+        "project_id": project.id,
+        "planned_finish": planned_finish.isoformat() if planned_finish else None,
+        "current_forecast_finish": forecast_finish.isoformat() if forecast_finish else None,
+        "first_forecast_finish": first_finish.isoformat() if first_finish else None,
+        "forecast_shift_days": shift_days,
+        "forecast_count": len(snapshots),
+        "snapshots": snapshots,
+        "actual_finish": actual_finish.isoformat() if actual_finish else None,
+        "mae_days": mae_days,
+        "bias_days": bias_days,
+        "risk_changes": {
+            "total": sum(b["total"] for b in by_level.values()),
+            "by_level": by_level,
+            "items": items,
+        },
+    }
