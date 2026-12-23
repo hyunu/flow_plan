@@ -252,3 +252,65 @@ def test_parent_aggregates_does_not_mutate_entities():
     assert parent.effective_progress == 10
     assert parent.plan_start == date(2026, 9, 1)
     assert parent.plan_end == date(2026, 9, 30)
+
+
+# ---------- 예측 전파 회귀 ----------
+def test_delayed_predecessor_does_not_double_count_waiting():
+    """선행 때문에 시작이 밀린 후속은 '잔여 작업 기간'만 더한다(B는 8h=1일 작업)."""
+    cal = _cal()
+    tasks = [
+        EngineTaskInput(id=1, title="A", plan_start=date(2026, 11, 2), plan_end=date(2026, 11, 6), workload=40),
+        EngineTaskInput(id=2, title="B", plan_start=date(2026, 11, 9), plan_end=date(2026, 11, 9), workload=8),
+    ]
+    r = run_schedule_engine(tasks, [(1, 2, "FS", 0)], cal, today=date(2026, 12, 1))
+    a = next(t for t in r.tasks if t.task_id == 1)
+    b = next(t for t in r.tasks if t.task_id == 2)
+    assert a.forecast_finish == date(2026, 12, 7)
+    assert b.forecast_finish == date(2026, 12, 8)
+    assert r.project_forecast_finish == date(2026, 12, 8)
+    assert r.expected_delay_days == 29  # 계획 완료 11/9 → 예측 완료 12/8 달력일
+
+
+def test_completed_predecessor_does_not_pull_forecast_into_past():
+    """선행이 오래전에 끝났어도 예측 종료일이 오늘보다 과거가 되면 안 된다."""
+    cal = _cal()
+    tasks = [
+        EngineTaskInput(
+            id=1, title="A(완료)", plan_start=date(2026, 10, 26), plan_end=date(2026, 10, 30),
+            actual_start=date(2026, 10, 26), actual_end=date(2026, 10, 30), workload=40, status="completed",
+        ),
+        EngineTaskInput(id=2, title="B", plan_start=date(2026, 12, 10), plan_end=date(2026, 12, 11), workload=16),
+    ]
+    r = run_schedule_engine(tasks, [(1, 2, "FS", 0)], cal, today=date(2026, 12, 1))
+    b = next(t for t in r.tasks if t.task_id == 2)
+    assert b.forecast_finish is not None and b.forecast_finish >= date(2026, 12, 1)
+    assert r.project_forecast_finish >= date(2026, 12, 1)
+
+
+def test_in_progress_task_after_delayed_predecessor_uses_remaining_only():
+    """80% 진행(잔여 16h=2일) 태스크에 계획 기간 전체(28일)를 다시 더하지 않는다."""
+    cal = _cal()
+    tasks = [
+        EngineTaskInput(id=1, title="P", plan_start=date(2026, 11, 2), plan_end=date(2026, 11, 20), workload=40),
+        EngineTaskInput(
+            id=2, title="Q", plan_start=date(2026, 11, 2), plan_end=date(2026, 12, 10),
+            workload=80, effective_progress=80, status="in_progress",
+        ),
+    ]
+    r = run_schedule_engine(tasks, [(1, 2, "FS", 0)], cal, today=date(2026, 12, 1))
+    q = next(t for t in r.tasks if t.task_id == 2)
+    assert q.forecast_finish == date(2026, 12, 9)  # P 완료 12/7 → Q 12/8~12/9 (2작업일)
+    assert q.delay_days == 0
+
+
+def test_assignment_hours_cap_daily_capacity():
+    """담당자 2명이 각 4h만 배정되면 하루 처리량은 8h다(16h 작업 → 2일)."""
+    cal = _cal()
+    t = EngineTaskInput(
+        id=1, title="A", plan_start=date(2026, 12, 1), plan_end=date(2026, 12, 1),
+        workload=16, assignments=[(1, 4), (2, 4)],
+    )
+    r = run_schedule_engine([t], [], cal, today=date(2026, 12, 1))
+    a = next(x for x in r.tasks if x.task_id == 1)
+    assert a.forecast_finish == date(2026, 12, 2)
+    assert a.delay_days == 1

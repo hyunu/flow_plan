@@ -39,11 +39,49 @@ def _owner_of(db, task_id: int) -> User | None:
     return db.get(User, a.user_id) if a else None
 
 
-def test_challenge_priority_uses_forecast_critical(db):
-    """계획상 비임계여도 실제로 크게 지연된 태스크는 CRITICAL 챌린지가 된다."""
-    task = db.get(Task, 21)  # 시드: 105일 지연, 계획 기준 비임계
+def test_challenge_priority_uses_forecast_critical(db, monkeypatch):
+    """계획상 비임계여도 예측 기준 임계경로에서 지연되면 CRITICAL 챌린지가 된다.
+
+    시드 데이터의 지연/임계 여부는 날짜·엔진 변경에 따라 달라지므로,
+    계획 비임계·예측 임계인 결과를 직접 주입해 규칙만 검증한다.
+    """
+    from datetime import date as _date
+
+    import app.services.ai_service as svc
+    from app.engine.schedule import ScheduleResult, TaskResult
+
+    task = db.get(Task, 21)
     user = _owner_of(db, 21)
     assert user is not None
+
+    planned = _date(2026, 9, 30)
+    forecast = _date(2027, 1, 13)
+    result = ScheduleResult(
+        project_planned_finish=planned,
+        project_forecast_finish=forecast,
+        expected_delay_days=(forecast - planned).days,
+        plan_progress=50.0,
+        actual_progress=20.0,
+        progress_gap=30.0,
+        tasks=[
+            TaskResult(
+                task_id=21,
+                title=task.title,
+                schedule_progress=90.0,
+                work_progress=20.0,
+                effective_progress=20.0,
+                plan_end=_date(2026, 8, 31),
+                forecast_finish=forecast,
+                delay_days=105,
+                status="in_progress",
+                total_float=5.0,
+                is_critical=False,
+                forecast_total_float=0.0,
+                forecast_is_critical=True,
+            )
+        ],
+    )
+    monkeypatch.setattr(svc, "compute_project_schedule", lambda *a, **k: result)
 
     generate_user_challenges(db, user, today=date.today())
     ch = (

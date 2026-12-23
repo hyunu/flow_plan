@@ -202,20 +202,27 @@ def _build_forecast_curve(
 
 def _daily_capacity(
     cal: WorkingCalendar,
-    user_specs: list[UserCalendarSpec],
+    user_specs: list[tuple[UserCalendarSpec, float]],
     d: date,
 ) -> float:
     """해당 날짜의 실제 작업 가능 시간.
 
     프로젝트 캘린더(휴일/단축)를 상한으로 두고, 담당자별 가용시간을 합산한다.
-    담당자가 2명이면 처리량이 2배가 되고, 한 명이 휴가면 그만큼 줄어든다.
+    담당자 2명이면 처리량이 2배가 되고, 한 명이 휴가면 그만큼 줄어든다.
+    배정 시간(cap)이 하루 8h보다 작으면 그 시간까지만 기여한다(4h 배정 × 2명 = 8h/일).
     """
     base = cal.available_hours(d)
     if base <= 0:
         return 0.0
     if not user_specs:
         return base
-    return sum(spec.hours_on(d, base) for spec in user_specs)
+    total = 0.0
+    for spec, cap in user_specs:
+        avail = spec.hours_on(d, base)
+        if cap and cap > 0:
+            avail = min(avail, float(cap))
+        total += avail
+    return total
 
 
 def _forecast_end_with_capacity(
@@ -249,7 +256,7 @@ def _forecast_finish_for_task(
     cal: WorkingCalendar,
     today: date,
     progress: float,
-    user_specs: list[UserCalendarSpec] | None = None,
+    user_specs: list[tuple[UserCalendarSpec, float]] | None = None,
     velocity: float = 1.0,
 ) -> date | None:
     if not t.plan_start or not t.plan_end:
@@ -309,8 +316,9 @@ def run_schedule_engine(
         if t.id not in nodes:
             continue
         # 담당자별 가용시간 — 개인 캘린더가 없으면 프로젝트 기본(8h)로 본다.
+        # 배정 시간(각 담당자가 이 태스크에 쓸 수 있는 시간)을 함께 넘겨 하루 처리량을 제한한다.
         user_specs = [
-            user_cals.get(uid) or UserCalendarSpec()
+            (user_cals.get(uid) or UserCalendarSpec(), float(hours))
             for (uid, hours) in t.assignments
             if hours > 0
         ]
@@ -333,9 +341,20 @@ def run_schedule_engine(
             forecast_finish_map[t.id] = finish
             continue
 
-        if ff and ff > t.plan_end:
-            duration = max(1, project_cal.count_workdays(t.plan_start, ff))
-            forecast_nodes[t.id] = TaskNode(id=t.id, title=t.title, duration=duration, plan_start=t.plan_start)
+        if ff:
+            # 예측 기간 = "잔여 작업 기간"(max(계획시작, 오늘) ~ 예측완료).
+            # 계획 시작~오늘 사이의 대기 기간을 기간에 넣으면 선행으로 시작이 밀린
+            # 후속 태스크에서 그 대기가 두 번 계산된다. 시작 하한은 오늘로 고정해
+            # 선행이 오래전에 끝났다는 이유로 예측이 과거로 당겨지지 않게 한다.
+            fstart = max(t.plan_start, today)
+            duration = max(1, project_cal.count_workdays(fstart, ff))
+            forecast_nodes[t.id] = TaskNode(
+                id=t.id,
+                title=t.title,
+                duration=duration,
+                plan_start=fstart,
+                start_floor=today,
+            )
             forecast_finish_map[t.id] = ff
         else:
             forecast_nodes[t.id] = TaskNode(id=t.id, title=t.title, duration=nodes[t.id].duration, plan_start=t.plan_start)

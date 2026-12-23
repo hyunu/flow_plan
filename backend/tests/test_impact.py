@@ -53,7 +53,8 @@ A_END = A_START + timedelta(days=10)
 B_START = A_END + timedelta(days=3)
 B_END = B_START + timedelta(days=6)
 A_START_MOVED = A_START + timedelta(days=7)
-A_END_PULLED = A_START + timedelta(days=2)
+# 계획 시작과 같은 날로 종료일을 당김(남은 작업량 40h=5일보다 계획 기간이 짧아져 지연 발생)
+A_END_PULLED = A_START
 
 
 def _setup_project(client, headers, a_start=None, a_end=None) -> tuple[int, int, int]:
