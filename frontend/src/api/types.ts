@@ -230,7 +230,7 @@ export interface DashboardData {
   plan_curve?: { date: string; pct: number }[]
   forecast_curve?: { date: string; pct: number }[]
   progress_snapshots?: { date: string; actual: number; plan: number }[]
-  milestones: Milestone[]
+  milestones: (Milestone & { forecast_end_date?: string | null })[]
   critical_path: { task_id: number; title: string; delay_days: number; total_float: number }[]
   delayed_tasks: { task_id: number; title: string; delay_days: number; forecast_finish?: string }[]
   issues: { id: number; title: string; status: string; resolve_plan_date?: string; cause?: string; solution?: string }[]

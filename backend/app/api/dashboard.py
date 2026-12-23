@@ -52,6 +52,39 @@ def _generate_risk_async(project_id: int) -> None:
         _generating.discard(project_id)
 
 
+
+def _milestone_forecasts(milestones, result, forecast_finish):
+    """마일스톤별 예측일(엔진 예측 곡선 기준).
+
+    - 완료(진척>=99.5) 마일스톤은 제외.
+    - 마지막(오픈) 마일스톤 = 표시 예측 완료일(100%).
+    - 그 외: 계획상 그 마일스톤 시점의 계획 진척률에 예측 곡선이 처음 도달하는 날.
+    """
+    plan_map = list(result.plan_curve or [])
+    fc = list(result.forecast_curve or [])
+    open_ms = next((m for m in reversed(milestones) if m.end_date), None)
+    out = {}
+    for m in milestones:
+        if not m.end_date or (m.progress or 0) >= 99.5:
+            continue
+        if open_ms is not None and m.id == open_ms.id:
+            out[m.id] = forecast_finish or result.project_forecast_finish
+            continue
+        target = None
+        for d, pct in plan_map:
+            if d <= m.end_date:
+                target = pct
+        if target is None:
+            target = 100.0
+        target = max(0.0, min(100.0, target))
+        hit = None
+        for d, pct in fc:
+            if pct >= target - 1e-9:
+                hit = d
+                break
+        out[m.id] = hit or forecast_finish or result.project_forecast_finish
+    return out
+
 @router.get("/projects/{project_id}")
 def project_dashboard(project_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     project = get_project_or_403(db, project_id, user)
@@ -200,6 +233,7 @@ def project_dashboard(project_id: int, db: Session = Depends(get_db), user: User
         if display_forecast_finish and display_planned_finish
         else result.expected_delay_days
     )
+    milestone_forecasts = _milestone_forecasts(milestones, result, display_forecast_finish)
 
     return {
         "project_name": project.name,
@@ -219,7 +253,8 @@ def project_dashboard(project_id: int, db: Session = Depends(get_db), user: User
         ],
         "milestones": [
             {"id": m.id, "name": m.name, "progress": m.progress, "status": m.status,
-             "start_date": m.start_date, "end_date": m.end_date}
+             "start_date": m.start_date, "end_date": m.end_date,
+             "forecast_end_date": milestone_forecasts.get(m.id)}
             for m in milestones
         ],
         "critical_path": [

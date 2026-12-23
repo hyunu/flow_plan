@@ -318,3 +318,36 @@ def test_display_forecast_uses_later_of_milestone_and_engine(db):
     assert planned == ms_date
     assert forecast == max(ms_date, result.project_forecast_finish)
     assert forecast >= result.project_forecast_finish
+
+
+def test_forecast_milestones_follow_forecast_curve():
+    """예측 마일스톤: 마지막은 예측 완료일, 이전은 계획 진척률에 예측 곡선이 도달하는 날."""
+    from types import SimpleNamespace
+
+    from app.api.dashboard import _milestone_forecasts
+    from app.engine.schedule import ScheduleResult
+
+    res = ScheduleResult(
+        project_planned_finish=date(2026, 9, 30),
+        project_forecast_finish=date(2026, 11, 30),
+        expected_delay_days=61,
+        plan_progress=0,
+        actual_progress=0,
+        progress_gap=0,
+        plan_curve=[(date(2026, 8, 1), 0.0), (date(2026, 9, 15), 50.0), (date(2026, 9, 30), 100.0)],
+        forecast_curve=[
+            (date(2026, 10, 1), 10.0),
+            (date(2026, 10, 20), 50.0),
+            (date(2026, 11, 10), 80.0),
+            (date(2026, 11, 30), 100.0),
+        ],
+    )
+    ms = [
+        SimpleNamespace(id=1, name="개발", end_date=date(2026, 9, 15), progress=0),
+        SimpleNamespace(id=2, name="오픈", end_date=date(2026, 9, 30), progress=0),
+        SimpleNamespace(id=3, name="완료", end_date=date(2026, 8, 31), progress=100),
+    ]
+    fm = _milestone_forecasts(ms, res, date(2026, 11, 30))
+    assert fm[1] == date(2026, 10, 20)  # 계획 시점 진척 50%에 예측 곡선이 도달하는 날
+    assert fm[2] == date(2026, 11, 30)  # 마지막 마일스톤 = 예측 완료일
+    assert 3 not in fm  # 완료 마일스톤은 마커 없음

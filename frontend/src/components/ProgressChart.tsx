@@ -22,7 +22,7 @@ interface Props {
   planStart?: string
   planEnd?: string
   expectedDelayDays?: number
-  milestones?: { name: string; end_date?: string; progress: number }[]
+  milestones?: { name: string; end_date?: string; forecast_end_date?: string | null; progress: number }[]
   planCurve?: { date: string; pct: number }[]
   forecastCurve?: { date: string; pct: number }[]
   /** 마지막 일정 변경 직전 예측 스냅샷 — "이전 예측 vs 지금 예측" 오버레이 */
@@ -562,24 +562,18 @@ export function ProgressChart({
     // 예측 마일스톤: 아직 남은 마일스톤만, 예상 지연만큼 날짜를 민다.
     // 이미 지난/완료된 마일스톤까지 밀면 오늘 실적점과 겹친다.
     const delayMs = expectedDelayDays != null && expectedDelayDays > 0 ? expectedDelayDays * DAY : 0
-    const fmsPts = delayMs > 0 && foreCum
-      ? milestones
-          .map((m) => ({ m, ts: t(m.end_date) }))
-          .filter((x): x is { m: (typeof milestones)[number]; ts: number } => {
-            if (x.ts == null || x.m.progress >= 99.5) return false
-            const fts = x.ts + delayMs
-            return fts > todayTs && fts >= min && fts <= max
-          })
-          .map(({ m, ts }) => {
-            const fts = ts + delayMs
-            const fpct = totalWork > 0 ? (foreCum[toIdx(fts)] / totalWork) * 100 : 0
-            return {
-              x: sx(fts),
-              y: sy(Math.min(Math.max(fpct, 0), 100)),
-              name: m.name,
-              ts: fts,
-            }
-          })
+    // 예측 마일스톤: 백엔드가 예측 곡선 기준으로 계산한 forecast_end_date를 우선 사용하고,
+    // 없으면(구버전/기타 화면) 계획일 + 지연일로 근사한다.
+    const fmsPts = foreCum
+      ? milestones.flatMap((m) => {
+          const ts = t(m.end_date)
+          const fe = t(m.forecast_end_date)
+          if (ts == null || m.progress >= 99.5) return []
+          const fts = fe ?? (delayMs > 0 ? ts + delayMs : null)
+          if (fts == null || fts <= todayTs || fts < min || fts > max) return []
+          const fpct = totalWork > 0 ? (foreCum[toIdx(fts)] / totalWork) * 100 : 0
+          return [{ x: sx(fts), y: sy(Math.min(Math.max(fpct, 0), 100)), name: m.name, ts: fts }]
+        })
       : []
 
     const lastFull = (arr: number[] | null) => {
