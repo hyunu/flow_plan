@@ -356,3 +356,32 @@ def test_parent_forecast_waits_for_delayed_child():
     assert s.delay_days > 0
     assert p.forecast_finish == s.forecast_finish
     assert r.project_forecast_finish == s.forecast_finish
+
+
+# ---------- 담당자 자원 경합(leveling) 회귀 ----------
+def test_parallel_tasks_same_assignee_are_sequential_in_forecast():
+    """같은 담당자에게 병렬로 배정된 두 태스크는 예측에서 겹치지 않게 순차 배치된다."""
+    cal = _cal()
+    a = EngineTaskInput(id=1, title="A", plan_start=date(2026, 9, 1), plan_end=date(2026, 9, 2),
+                        workload=16, assignments=[(1, 16)])
+    b = EngineTaskInput(id=2, title="B", plan_start=date(2026, 9, 1), plan_end=date(2026, 9, 2),
+                        workload=16, assignments=[(1, 16)])
+    r = run_schedule_engine([a, b], [], cal, today=date(2026, 9, 1))
+    t1 = next(t for t in r.tasks if t.task_id == 1)
+    t2 = next(t for t in r.tasks if t.task_id == 2)
+    assert t1.forecast_finish == date(2026, 9, 2)
+    # B는 A가 끝난 다음 작업일(9/3)에 시작해 2작업일 → 9/4
+    assert t2.forecast_finish == date(2026, 9, 4)
+    assert r.project_forecast_finish == date(2026, 9, 4)
+
+
+def test_parallel_tasks_different_assignees_still_parallel():
+    """다른 담당자의 병렬 태스크는 경합이 없으므로 그대로 병렬로 끝난다."""
+    cal = _cal()
+    a = EngineTaskInput(id=1, title="A", plan_start=date(2026, 9, 1), plan_end=date(2026, 9, 2),
+                        workload=16, assignments=[(1, 16)])
+    b = EngineTaskInput(id=2, title="B", plan_start=date(2026, 9, 1), plan_end=date(2026, 9, 2),
+                        workload=16, assignments=[(2, 16)])
+    r = run_schedule_engine([a, b], [], cal, today=date(2026, 9, 1))
+    assert r.project_forecast_finish == date(2026, 9, 2)
+    assert all(t.forecast_finish == date(2026, 9, 2) for t in r.tasks)

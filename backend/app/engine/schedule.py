@@ -383,7 +383,73 @@ def run_schedule_engine(
                 forecast_edges.append(Edge(t.id, t.parent_id, -1, "FS"))
                 edge_pairs.add((t.id, t.parent_id))
     f_network = build_network(list(forecast_nodes.values()), forecast_edges, project_cal)
-    forecast_finish = f_network.compute()
+
+    # 3.5) 담당자 자원 경합(leveling): 같은 담당자에게 병렬로 잡힌 예측 태스크가
+    # 겹치면 앞선 태스크가 끝난 다음 작업일로 뒤 태스크를 민다.
+    # 결정적: 위상 정렬(id 오름차순) 순서로 처리하고, 각 담당자의 예약 구간을 추적한다.
+    assignees_by_task: dict[int, list[int]] = {}
+    for t in tasks:
+        if t.id in child_ids:
+            continue
+        assignees_by_task[t.id] = [uid for (uid, hours) in t.assignments if hours > 0]
+    busy: dict[int, list[tuple[date, date]]] = {}
+    project_ef: date | None = None
+    for node_id in f_network._sorted_ids():
+        node = forecast_nodes[node_id]
+        if node.fixed_finish is not None:
+            # 완료 태스크: 실제 종료일에 고정(기존 CPM과 동일). 과거 사용이라 자원 예약은 하지 않는다.
+            node.earliest_finish = node.fixed_finish
+            node.earliest_start = project_cal.add_workdays(
+                node.fixed_finish, -(max(1, node.duration) - 1)
+            )
+        else:
+            if node.predecessors:
+                max_finish: date | None = None
+                for e in node.predecessors:
+                    pred = forecast_nodes[e.predecessor_id]
+                    ef = pred.earliest_finish
+                    if ef is None:
+                        continue
+                    candidate = (
+                        project_cal.add_workdays(ef, e.lag + 1)
+                        if e.dep_type == "FS"
+                        else project_cal.add_workdays(ef, e.lag)
+                    )
+                    if max_finish is None or candidate > max_finish:
+                        max_finish = candidate
+                start = max_finish or project_cal.next_workday(today)
+            else:
+                start = node.plan_start or project_cal.next_workday(today)
+            if node.start_floor is not None and start < node.start_floor:
+                start = node.start_floor
+
+            duration = max(1, node.duration)
+            users = assignees_by_task.get(node_id, [])
+            if users:
+                if not project_cal.is_workday(start):
+                    start = project_cal.next_workday(start)
+                while True:
+                    finish = project_cal.add_workdays(start, duration - 1)
+                    conflict_end: date | None = None
+                    for uid in users:
+                        for bs, bf in busy.get(uid, []):
+                            if start <= bf and bs <= finish and (conflict_end is None or bf > conflict_end):
+                                conflict_end = bf
+                    if conflict_end is None:
+                        break
+                    start = project_cal.add_workdays(conflict_end, 1)
+                for uid in users:
+                    busy.setdefault(uid, []).append((start, finish))
+            node.earliest_start = start
+            node.earliest_finish = project_cal.add_workdays(start, duration - 1)
+
+        if project_ef is None or node.earliest_finish > project_ef:
+            project_ef = node.earliest_finish
+
+    forecast_finish = project_ef or project_cal.next_workday(today)
+    f_network.backward_pass(forecast_finish)
+    f_network.free_float()
+    f_network._mark_critical()
 
     # 4) 결과 조립
     results: list[TaskResult] = []
