@@ -248,3 +248,20 @@ def test_cors_blocks_unknown_origin(client):
     r = client.get("/health", headers={"Origin": "https://evil.example"})
     assert r.status_code == 200
     assert "access-control-allow-origin" not in r.headers
+
+
+# ---------- 구조화 로깅 ----------
+def test_request_log_written_as_json(client, caplog):
+    import json
+    import logging
+
+    with caplog.at_level(logging.INFO, logger="flow_plan.request"):
+        r = client.get("/health")
+    assert r.status_code == 200
+    rec = next((x for x in caplog.records if x.name == "flow_plan.request"), None)
+    assert rec is not None, "요청 로그가 남지 않았다"
+    data = json.loads(rec.getMessage())
+    assert data["event"] == "request"
+    assert data["path"] == "/health"
+    assert data["status"] == 200
+    assert data["duration_ms"] >= 0

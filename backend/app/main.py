@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -6,10 +7,13 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import api_router
 from app.core.audit_context import get_pending_ids, get_request_meta, reset
+from app.core.request_logging import RequestLogMiddleware
 from app.core.config import settings
 from app.core.database import Base, SessionLocal, engine, ensure_schema
 from app import models  # noqa: F401  (모델 등록)
 from app.services.challenge_scheduler import challenge_sync_loop
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
 Base.metadata.create_all(bind=engine)
 ensure_schema()
@@ -56,6 +60,8 @@ else:
         "allow_origins": _cors_extra,
         "allow_origin_regex": r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
     }
+
+app.add_middleware(RequestLogMiddleware)
 
 app.add_middleware(
     CORSMiddleware,
