@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { http } from '../api/client'
-import type { DashboardData, Task } from '../api/types'
+import type { DashboardData, ForecastAccuracy, Task } from '../api/types'
 import {
   IconAlert,
   IconArrowLeft,
@@ -25,6 +25,7 @@ export function Dashboard() {
   const navigate = useNavigate()
 
   const [data, setData] = useState<DashboardData | null>(null)
+  const [accuracy, setAccuracy] = useState<ForecastAccuracy | null>(null)
   const [tasks, setTasks] = useState<Task[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -34,10 +35,12 @@ export function Dashboard() {
     Promise.all([
       http.get<DashboardData>(`/dashboard/projects/${projectId}`),
       http.get<Task[]>(`/tasks?project_id=${projectId}&include_children=true`),
+      http.get<ForecastAccuracy>(`/projects/${projectId}/forecast-accuracy`),
     ])
-      .then(([d, t]) => {
+      .then(([d, t, acc]) => {
         setData(d)
         setTasks(t)
+        setAccuracy(acc)
         setError(null)
       })
       .catch((e) => setError(e.message))
@@ -507,6 +510,66 @@ data.issues.length > 0 ? (
             </div>
           )}
         </div>
+      </div>
+
+      <div className="card p-6">
+        <PanelHeader
+          title="예측 정확도 · 리스크 적중"
+          icon={<IconList size={15} />}
+          hint="예측 스냅샷과 실제 완료일의 오차(MAE·편향), 변경 리스크 등급별로 이후 예측이 더 늦어졌는지(적중)를 보여줍니다."
+        />
+        {accuracy && (
+          <div className="grid sm:grid-cols-3 gap-4 text-sm">
+            <div>
+              <div className="text-xs text-slate-400">예측 이력</div>
+              <div className="font-bold text-ink-900">{accuracy.forecast_count}건</div>
+              {accuracy.forecast_shift_days != null && (
+                <div className="text-xs text-slate-500">
+                  최초 예측 → 현재 {accuracy.forecast_shift_days > 0 ? '+' : ''}{accuracy.forecast_shift_days}일
+                </div>
+              )}
+            </div>
+            <div>
+              <div className="text-xs text-slate-400">실제 완료 대비 오차</div>
+              {accuracy.actual_finish ? (
+                <>
+                  <div className="font-bold text-ink-900">±{accuracy.mae_days ?? '-'}일</div>
+                  <div className="text-xs text-slate-500">
+                    실제 완료 {accuracy.actual_finish.slice(5)} · 편향{' '}
+                    {accuracy.bias_days != null && accuracy.bias_days > 0 ? '+' : ''}
+                    {accuracy.bias_days ?? '-'}일
+                  </div>
+                </>
+              ) : (
+                <div className="text-xs text-slate-500">모든 태스크 완료 후 산출됩니다</div>
+              )}
+            </div>
+            <div>
+              <div className="text-xs text-slate-400">변경 리스크 적중 (이후 추가 지연)</div>
+              {accuracy.risk_changes.total === 0 ? (
+                <div className="text-xs text-slate-500">기록된 변경 리스크가 없습니다</div>
+              ) : (
+                <div className="flex flex-wrap gap-1.5 mt-1">
+                  {(['HIGH', 'MEDIUM', 'LOW'] as const).filter((k) => accuracy.risk_changes.by_level[k]).map((k) => (
+                    <span
+                      key={k}
+                      className={`badge ring-1 ${
+                        k === 'HIGH'
+                          ? 'bg-red-50 text-red-700 ring-red-200'
+                          : k === 'MEDIUM'
+                            ? 'bg-amber-100 text-amber-800 ring-amber-300'
+                            : 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+                      }`}
+                    >
+                      {k === 'HIGH' ? '위험 높음' : k === 'MEDIUM' ? '주의' : '낮음'}{' '}
+                      {accuracy.risk_changes.by_level[k].worsened}/{accuracy.risk_changes.by_level[k].total}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   )

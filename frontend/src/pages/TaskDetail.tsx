@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ApiError, http } from '../api/client'
-import type { ChangeImpact, Group, ProgressUpdate, ScheduleChange, Task } from '../api/types'
+import type { ChangeImpact, ChangeRisk, Group, ProgressUpdate, ScheduleChange, Task } from '../api/types'
 import { useCan } from '../auth/AuthContext'
 import { TaskFormModal } from '../components/TaskFormModal'
 import { IconArrowLeft, IconClock, IconFlag, IconHistory, IconLink, IconUser } from '../components/icons'
@@ -43,6 +43,67 @@ const MetaItem = ({ label, value }: { label: string; value: string }) => (
   </div>
 )
 
+function impactRiskOf(c: ScheduleChange): ChangeRisk | null {
+  if (!c.project_impact) return null
+  try {
+    const parsed = JSON.parse(c.project_impact)
+    return parsed?.risk ?? null
+  } catch {
+    return null
+  }
+}
+
+function HistoryRiskCell({
+  risk,
+  comment,
+  loading,
+  onGenerate,
+}: {
+  risk: ChangeRisk | null
+  comment?: { comment: string; basis: string }
+  loading: boolean
+  onGenerate: () => void
+}) {
+  const level = risk?.level
+  return (
+    <div className="min-w-[11rem] max-w-[16rem] space-y-1">
+      {risk && (
+        <span
+          className={`badge ring-1 ${
+            level === 'HIGH'
+              ? 'bg-red-50 text-red-700 ring-red-200'
+              : level === 'MEDIUM'
+                ? 'bg-amber-100 text-amber-800 ring-amber-300'
+                : 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+          }`}
+          title={risk.drivers.map((d) => d.text).join(' · ')}
+        >
+          {level === 'HIGH' ? '위험 높음' : level === 'MEDIUM' ? '주의' : '낮음'} · {risk.score}
+        </span>
+      )}
+      {comment ? (
+        <div className="text-xs text-slate-600 leading-relaxed">
+          <span className="mr-1 text-[10px] font-semibold text-brand-600">
+            {comment.basis === 'ai' ? 'AI' : '결정적'}
+          </span>
+          {comment.comment}
+        </div>
+      ) : risk ? (
+        <button
+          type="button"
+          onClick={onGenerate}
+          disabled={loading}
+          className="text-[11px] font-semibold text-brand-600 hover:text-brand-700 disabled:text-slate-400"
+        >
+          {loading ? '해설 생성 중...' : 'AI 해설 보기'}
+        </button>
+      ) : (
+        <span className="text-slate-300">—</span>
+      )}
+    </div>
+  )
+}
+
 export function TaskDetail() {
   const { id } = useParams()
   const taskId = Number(id)
@@ -72,6 +133,9 @@ export function TaskDetail() {
   const [editMsg, setEditMsg] = useState<string | null>(null)
   /** 직전 저장에서 돌아온 일정 변경 영향 (배너) */
   const [impact, setImpact] = useState<ChangeImpact | null>(null)
+  // 변경 이력별 리스크 해설(캐시 + 방금 생성한 것)
+  const [riskComments, setRiskComments] = useState<Record<number, { comment: string; basis: string }>>({})
+  const [commentLoading, setCommentLoading] = useState<number | null>(null)
   // 편집 중 표시 — 이 태스크를 편집 중인 사람들
   const presence = usePresence(task?.project_id ?? -1, { taskId, enabled: !!task })
   const editors = othersOf(presence)
@@ -99,6 +163,15 @@ export function TaskDetail() {
       ])
       setUpdates(up)
       setHistory(hist)
+      setRiskComments((prev) => {
+        const next = { ...prev }
+        for (const h of hist) {
+          if (h.risk_comment && !next[h.id]) {
+            next[h.id] = { comment: h.risk_comment, basis: h.risk_comment_basis || 'deterministic' }
+          }
+        }
+        return next
+      })
       setChildren(kids)
     } catch (e) {
       setError(e instanceof Error ? e.message : '불러오기 실패')
@@ -120,6 +193,21 @@ export function TaskDetail() {
       .then(setGroups)
       .catch(() => {})
   }, [load, taskId, task?.project_id])
+
+  const loadRiskComment = async (change: ScheduleChange) => {
+    if (!task) return
+    setCommentLoading(change.id)
+    try {
+      const res = await http.post<{ comment: string; basis: string }>(
+        `/tasks/${task.id}/history/${change.id}/risk-comment`,
+      )
+      setRiskComments((prev) => ({ ...prev, [change.id]: { comment: res.comment, basis: res.basis } }))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '해설 생성 실패')
+    } finally {
+      setCommentLoading(null)
+    }
+  }
 
   const saveProgress = async () => {
     if (!task) return
@@ -436,7 +524,28 @@ export function TaskDetail() {
                   <div className="mt-3 rounded-xl bg-amber-50 ring-1 ring-amber-200 px-4 py-3">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 text-[13px] text-amber-900">
-                        <div className="font-semibold">이 변경이 전체 일정에 미친 영향</div>
+                        <div className="flex items-center gap-2 flex-wrap font-semibold">
+                          이 변경이 전체 일정에 미친 영향
+                          {impact.risk && (
+                            <span
+                              className={`badge ring-1 ${
+                                impact.risk.level === 'HIGH'
+                                  ? 'bg-red-50 text-red-700 ring-red-200'
+                                  : impact.risk.level === 'MEDIUM'
+                                    ? 'bg-amber-100 text-amber-800 ring-amber-300'
+                                    : 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+                              }`}
+                              title={`결정적 리스크 점수 ${impact.risk.score}/100`}
+                            >
+                              {impact.risk.level === 'HIGH'
+                                ? '위험 높음'
+                                : impact.risk.level === 'MEDIUM'
+                                  ? '주의'
+                                  : '낮음'}{' '}
+                              · {impact.risk.score}
+                            </span>
+                          )}
+                        </div>
                         <div className="mt-1 font-medium tabular-nums">
                           프로젝트 예측 완료 {impact.forecast_before?.slice(5) ?? '-'} → {impact.forecast_after?.slice(5) ?? '-'}
                           {impact.forecast_delta_days !== 0 &&
@@ -450,6 +559,26 @@ export function TaskDetail() {
                           이 태스크: 종료 {impact.task_before.plan_end?.slice(5) ?? '-'} → {impact.task_after.plan_end?.slice(5) ?? '-'} ·
                           작업량 {Math.round(impact.task_before.workload ?? 0)}h → {Math.round(impact.task_after.workload ?? 0)}h
                         </div>
+                        {impact.risk && impact.risk.drivers.length > 0 && (
+                          <div className="mt-1 text-xs text-amber-800">
+                            근거: {impact.risk.drivers.map((d) => d.text).join(' · ')}
+                          </div>
+                        )}
+                        {impact.risk && impact.risk.scenarios.length > 0 && (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            <span className="text-[11px] font-semibold text-amber-700">가정</span>
+                            {impact.risk.scenarios.map((s) => (
+                              <span
+                                key={s.key}
+                                className="badge bg-card text-amber-800 ring-1 ring-amber-200 tabular-nums"
+                                title={`시나리오 후 예측 완료일 ${s.finish ?? '-'} (현재 대비 +${s.delta_days}일)`}
+                              >
+                                {s.label} {s.finish?.slice(5) ?? '-'}
+                                {s.key !== 'base' && s.delta_days > 0 ? ` (+${s.delta_days}일)` : ''}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <Link
@@ -629,6 +758,7 @@ export function TaskDetail() {
                         <th className="th">시작일 변경</th>
                         <th className="th">종료일 변경</th>
                         <th className="th">작업량 변경</th>
+                        <th className="th">리스크 · AI 해설</th>
                         <th className="th">사유</th>
                       </tr>
                     </thead>
@@ -649,6 +779,14 @@ export function TaskDetail() {
                           </td>
                           <td className="td">
                             {c.before_workload != null ? `${c.before_workload}h` : '-'} → {c.after_workload != null ? `${c.after_workload}h` : '-'}
+                          </td>
+                          <td className="td">
+                            <HistoryRiskCell
+                              risk={impactRiskOf(c)}
+                              comment={riskComments[c.id]}
+                              loading={commentLoading === c.id}
+                              onGenerate={() => loadRiskComment(c)}
+                            />
                           </td>
                           <td className="td text-xs text-slate-500">{c.reason || c.user_opinion || '-'}</td>
                         </tr>

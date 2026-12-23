@@ -285,6 +285,25 @@ export function Schedule() {
         <div className="flex items-start justify-between gap-3 rounded-xl bg-amber-50 ring-1 ring-amber-200 px-4 py-3 text-[13px] text-amber-900">
           <div className="min-w-0 flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <span className="font-semibold">최근 일정 변경 영향</span>
+            {changeImpact.impact.risk && (
+              <span
+                className={`badge ring-1 ${
+                  changeImpact.impact.risk.level === 'HIGH'
+                    ? 'bg-red-50 text-red-700 ring-red-200'
+                    : changeImpact.impact.risk.level === 'MEDIUM'
+                      ? 'bg-amber-100 text-amber-800 ring-amber-300'
+                      : 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+                }`}
+                title={`결정적 리스크 점수 ${changeImpact.impact.risk.score}/100`}
+              >
+                {changeImpact.impact.risk.level === 'HIGH'
+                  ? '위험 높음'
+                  : changeImpact.impact.risk.level === 'MEDIUM'
+                    ? '주의'
+                    : '낮음'}{' '}
+                · {changeImpact.impact.risk.score}
+              </span>
+            )}
             <span className="text-xs text-amber-700">
               Task #{changeImpact.taskId} · {new Date(changeImpact.at).toLocaleString('ko-KR', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}
             </span>

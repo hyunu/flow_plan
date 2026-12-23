@@ -74,6 +74,30 @@ export interface PresenceEntry {
   workload?: number
 }
 
+export interface ChangeRiskDriver {
+  kind: string
+  text: string
+  value?: number
+  task_ids?: number[]
+}
+
+export interface ChangeRiskScenario {
+  key: string
+  label: string
+  finish?: string
+  delta_days: number
+}
+
+export interface ChangeRisk {
+  /** 결정적 리스크 점수 0~100 */
+  score: number
+  level: 'LOW' | 'MEDIUM' | 'HIGH' | string
+  drivers: ChangeRiskDriver[]
+  /** what-if 3점: 현재 / +3일 / +7일 추가 작업 */
+  scenarios: ChangeRiskScenario[]
+  history?: { days?: number; task_changes?: number; project_changes?: number }
+}
+
 export interface ChangeImpact {
   changed_task_id: number
   task_before: TaskScheduleState
@@ -90,6 +114,8 @@ export interface ChangeImpact {
   affected_task_ids: number[]
   /** 그중 지연이 새로 발생한 태스크 */
   newly_delayed_task_ids: number[]
+  /** 결정적 변경 리스크(점수·드라이버·시나리오·이력) */
+  risk?: ChangeRisk
 }
 
 export interface Task {
@@ -260,6 +286,9 @@ export interface ScheduleChange {
   user_opinion?: string
   /** 변경 당시의 영향 JSON (백엔드가 직렬화한 ChangeImpact) */
   project_impact?: string
+  /** 캐시된 변경 리스크 AI 해설(없으면 미생성) */
+  risk_comment?: string
+  risk_comment_basis?: string
 }
 
 export interface Challenge {
@@ -316,4 +345,35 @@ export interface UserSetting {
   is_active: boolean
   deliver_daily: boolean
   deliver_weekly: boolean
+}
+export interface ForecastAccuracy {
+  project_id: number
+  planned_finish?: string
+  current_forecast_finish?: string
+  first_forecast_finish?: string
+  forecast_shift_days?: number | null
+  forecast_count: number
+  snapshots: {
+    created_at?: string
+    forecast_finish?: string
+    expected_delay_days?: number
+    basis?: string
+  }[]
+  actual_finish?: string | null
+  mae_days?: number | null
+  bias_days?: number | null
+  risk_changes: {
+    total: number
+    by_level: Record<string, { total: number; worsened: number }>
+    items: {
+      change_id: number
+      task_id: number
+      changed_at?: string
+      level: string
+      score?: number
+      forecast_after?: string
+      later_slip_days?: number | null
+      worsened: boolean
+    }[]
+  }
 }
