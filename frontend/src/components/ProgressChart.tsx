@@ -191,10 +191,24 @@ export function ProgressChart({
     rangeDates.push(t(plannedFinish) ?? todayTs)
     if (forecastFinish) rangeDates.push(t(forecastFinish)!)
     if (prevForecastFinish) rangeDates.push(t(prevForecastFinish)!)
+    // 곡선 데이터의 실제 양 끝(계획 곡선은 엔진 계획 완료일까지, 예측 곡선은 엔진 예측 완료일까지)도
+    // 도메인에 포함해 곡선이 x축 끝에서 잘리지 않게 한다.
+    for (const c of planCurve ?? []) {
+      const v = t(c.date)
+      if (v != null) rangeDates.push(v)
+    }
+    for (const c of forecastCurve ?? []) {
+      const v = t(c.date)
+      if (v != null) rangeDates.push(v)
+    }
+    for (const c of prevForecastCurve ?? []) {
+      const v = t(c.date)
+      if (v != null) rangeDates.push(v)
+    }
     const min = startOfDay(Math.min(...rangeDates))
     const max = startOfDay(Math.max(...rangeDates))
     return { min, max: max <= min ? min + DAY : max }
-  }, [tasks, plannedFinish, forecastFinish, prevForecastFinish])
+  }, [tasks, plannedFinish, forecastFinish, prevForecastFinish, planCurve, forecastCurve, prevForecastCurve])
 
   // 확대/축소된 날짜 구간 (null = 전체)
   const [domain, setDomain] = useState<{ min: number; max: number } | null>(null)

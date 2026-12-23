@@ -300,3 +300,21 @@ def test_project_facts_include_recent_change_risk(db):
     assert "리스크 HIGH(52)" in facts
     assert "프로젝트 예측 완료 +7일" in facts
     assert "사유=테스트 변경" in facts
+
+
+def test_display_forecast_uses_later_of_milestone_and_engine(db):
+    """표시 예측 완료일은 마일스톤+지연일과 엔진 예측 중 더 늦은 쪽이다."""
+    from datetime import timedelta
+
+    from app.models.entities import Milestone
+    from app.services.schedule_service import compute_project_schedule, display_finishes
+
+    project = db.get(Project, 1)
+    ms_date = date.today() + timedelta(days=5)
+    db.add(Milestone(project_id=project.id, name="오픈(테스트)", sort_order=999, end_date=ms_date))
+    db.commit()
+    result = compute_project_schedule(db, project)
+    planned, forecast = display_finishes(db, project, result)
+    assert planned == ms_date
+    assert forecast == max(ms_date, result.project_forecast_finish)
+    assert forecast >= result.project_forecast_finish

@@ -195,6 +195,12 @@ def project_dashboard(project_id: int, db: Session = Depends(get_db), user: User
     else:
         risk_level = "NORMAL"
 
+    display_delay_days = (
+        max(0, (display_forecast_finish - display_planned_finish).days)
+        if display_forecast_finish and display_planned_finish
+        else result.expected_delay_days
+    )
+
     return {
         "project_name": project.name,
         "overall_progress": result.actual_progress,

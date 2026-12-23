@@ -385,3 +385,19 @@ def test_parallel_tasks_different_assignees_still_parallel():
     r = run_schedule_engine([a, b], [], cal, today=date(2026, 9, 1))
     assert r.project_forecast_finish == date(2026, 9, 2)
     assert all(t.forecast_finish == date(2026, 9, 2) for t in r.tasks)
+
+
+def test_progress_backlog_slows_remaining_forecast():
+    """계획 대비 실제 진척이 크게 뒤처지면(진행 중 정체) 남은 작업 예측이 늦어진다."""
+    cal = _cal()
+    tasks = [
+        EngineTaskInput(
+            id=1, title="A", plan_start=date(2026, 9, 1), plan_end=date(2026, 9, 30),
+            workload=40, effective_progress=0, status="in_progress",
+        ),
+    ]
+    r = run_schedule_engine(tasks, [], cal, today=date(2026, 9, 24))
+    t = r.tasks[0]
+    # 계획 진척 ~82% vs 실제 0% → 속도 보정 2.0 → 40h*2 = 80h(10작업일) → 10/7
+    assert r.schedule_velocity == 2.0
+    assert t.forecast_finish == date(2026, 10, 7)

@@ -128,11 +128,13 @@ def _build_plan_curve(
     return out
 
 
-def _velocity_factor(tasks: list[EngineTaskInput], cal: WorkingCalendar) -> float:
-    """실제 완료 속도 / 계획 속도 (작업량 가중). 표본이 없으면 1.0.
+def _velocity_factor(tasks: list[EngineTaskInput], cal: WorkingCalendar, today: date | None = None) -> float:
+    """실제 완료 속도 / 계획 속도 (작업량 가중) + 계획 대비 진척 백로그 보정. 0.5~2.0.
 
-    완료 태스크의 (계획 작업일, 실제 작업일) 비율을 모아, 남은 작업량을
-    계획 속도로만 환산하던 낙관 편향을 보정한다. 0.5~2.0 으로 제한.
+    완료 태스크의 (계획 작업일, 실제 작업일) 비율을 모아 남은 작업량을 늘려 잡고,
+    추가로 현재 시점의 계획 진척 대비 실제 진척이 크게 뒤처지면(백로그) 그만큼
+    남은 작업을 늘려 잡는다. 완료 표본이 모두 제때 끝났더라도 진행 중 작업의
+    정체를 미래 속도에 반영하기 위함이다.
     """
     num = 0.0
     den = 0.0
@@ -148,9 +150,32 @@ def _velocity_factor(tasks: list[EngineTaskInput], cal: WorkingCalendar) -> floa
         weight = max(t.workload, 1.0)
         num += actual * weight
         den += planned * weight
-    if den <= 0:
-        return 1.0
-    return max(0.5, min(2.0, num / den))
+    completed_ratio = max(0.5, min(2.0, num / den)) if den > 0 else 1.0
+
+    pace_ratio = 1.0
+    if today is not None:
+        child_ids = {t.parent_id for t in tasks if t.parent_id}
+        # 진행 중 태스크의 계획 대비 진척 정체만 본다(미착수·완료 태스크는 제외).
+        # 프로젝트 시작 직후의 0%를 과대 보정하지 않도록 경과 5작업일 이상일 때만 적용.
+        prog = [t for t in tasks if t.id not in child_ids and t.status == "in_progress"]
+        starts = [t.plan_start for t in prog if t.plan_start]
+        elapsed = cal.count_workdays(min(starts), today) if starts and today >= min(starts) else 0
+        if prog and elapsed >= 5:
+            wsum = planned_acc = actual_acc = 0.0
+            for t in prog:
+                w = max(t.workload, 1.0)
+                plan_pct = _schedule_progress(t, cal, today, count_done=False)
+                act_pct = max(0.0, min(100.0, t.effective_progress))
+                wsum += w
+                planned_acc += plan_pct * w
+                actual_acc += act_pct * w
+            if wsum > 0:
+                plan_pct = planned_acc / wsum
+                act_pct = actual_acc / wsum
+                if plan_pct >= 10.0 and (plan_pct - act_pct) >= 5.0:
+                    pace_ratio = max(1.0, min(2.0, plan_pct / max(act_pct, 1.0)))
+
+    return max(0.5, min(2.0, max(completed_ratio, pace_ratio)))
 
 
 def _build_forecast_curve(
@@ -307,7 +332,7 @@ def run_schedule_engine(
     planned_finish = network.compute()
 
     # 2.5) 실제 완료 속도(계획 대비) — 남은 작업량 환산에 사용
-    velocity = _velocity_factor(tasks, project_cal)
+    velocity = _velocity_factor(tasks, project_cal, today)
 
     # 3) Forecast CPM (진척 기반 종료일 반영)
     forecast_nodes: dict[int, TaskNode] = {}
