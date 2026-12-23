@@ -49,6 +49,17 @@ deploy/sync.sh            # 소스 동기화
 ```
 이후 `hub_deploy_apply(service_id="flow-plan", confirmed=true)` — compose가 `up -d --build`로 반영한다.
 
+## DB 자동 백업
+`deploy/backup.py`는 컨테이너 안에서 `sqlite3 backup API`로 DB를 복사한다(서비스 중에도 안전).
+백업은 볼륨의 `/app/data/backups/flow_plan_YYYYMMDD-HHMMSS.db`에 쌓이고 최근 14개만 유지된다.
+
+N100 호스트 crontab(사용자 hyunu)에 매일 03:15 실행을 등록한다:
+```cron
+15 3 * * * docker exec -i flow-plan-backend python - < /srv/services/flow-plan/app/deploy/backup.py >> /tmp/flowplan-backup.log 2>&1
+```
+수동 실행: `ssh n100-pve-dev 'docker exec -i flow-plan-backend python - < /srv/services/flow-plan/app/deploy/backup.py'`
+복원: 컨테이너를 멈추고 `/app/data/backups/flow_plan_*.db`를 `/app/data/flow_plan.db`로 복사한 뒤 재기동.
+
 ## 주의
 - **컴포넌트 이름은 허브 전체에서 고유**해야 한다. 허브 자동 매칭은 compose 서비스명으로
   서비스를 찾으므로, 다른 서비스가 쓰는 이름(예: pianosync의 `web`)과 겹치면 소속이 뒤바뀐다.
