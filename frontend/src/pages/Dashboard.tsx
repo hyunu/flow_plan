@@ -19,6 +19,51 @@ import { AISummary } from '../components/AISummary'
 import { Skeleton, SkeletonCard, SkeletonCircle, SkeletonRow, SkeletonText } from '../components/Skeleton'
 import { Badge, DelayMark, EmptyState, InfoTip, PanelHeader, ProgressBar, StatCard, StatusBadge } from '../components/ui'
 
+function accuracyLevelLabel(level: string): string {
+  return level === 'HIGH' ? '위험 높음' : level === 'MEDIUM' ? '주의' : '낮음'
+}
+
+function accuracyLevelClass(level: string): string {
+  return level === 'HIGH'
+    ? 'bg-red-50 text-red-700 ring-red-200'
+    : level === 'MEDIUM'
+      ? 'bg-amber-100 text-amber-800 ring-amber-300'
+      : 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+}
+
+/** 예측 완료일 스냅샷 미니 추이 차트(위로 갈수록 예측이 늦어짐). */
+function ForecastSpark({ snapshots }: { snapshots: ForecastAccuracy['snapshots'] }) {
+  const pts: { ts: number; label: string }[] = []
+  for (const sn of snapshots) {
+    if (!sn.forecast_finish) continue
+    const ts = new Date(sn.forecast_finish + 'T00:00:00').getTime()
+    if (Number.isFinite(ts)) pts.push({ ts, label: sn.forecast_finish })
+  }
+  if (pts.length < 2) return null
+  const min = Math.min(...pts.map((p) => p.ts))
+  const max = Math.max(...pts.map((p) => p.ts))
+  const W = 180
+  const H = 34
+  const pad = 4
+  const x = (i: number) => pad + (i * (W - pad * 2)) / (pts.length - 1)
+  const y = (ts: number) => (max === min ? H / 2 : pad + ((max - ts) / (max - min)) * (H - pad * 2))
+  return (
+    <svg width={W} height={H} className="mt-1 block overflow-visible" role="img" aria-label="예측 완료일 추이">
+      <polyline
+        fill="none"
+        stroke="rgb(var(--brand-500))"
+        strokeWidth={1.6}
+        points={pts.map((p, i) => `${x(i)},${y(p.ts)}`).join(' ')}
+      />
+      {pts.map((p, i) => (
+        <circle key={i} cx={x(i)} cy={y(p.ts)} r={2.2} fill="rgb(var(--brand-500))">
+          <title>{p.label}</title>
+        </circle>
+      ))}
+    </svg>
+  )
+}
+
 export function Dashboard() {
   const { id } = useParams()
   const projectId = Number(id)
@@ -528,6 +573,7 @@ data.issues.length > 0 ? (
                   최초 예측 → 현재 {accuracy.forecast_shift_days > 0 ? '+' : ''}{accuracy.forecast_shift_days}일
                 </div>
               )}
+              <ForecastSpark snapshots={accuracy.snapshots} />
             </div>
             <div>
               <div className="text-xs text-slate-400">실제 완료 대비 오차</div>
@@ -568,6 +614,30 @@ data.issues.length > 0 ? (
                 </div>
               )}
             </div>
+          </div>
+        )}
+        {accuracy && accuracy.risk_changes.items.length > 0 && (
+          <div className="mt-4 border-t border-slate-100 pt-3">
+            <div className="text-xs font-semibold text-slate-500 mb-1.5">최근 변경 리스크 추이</div>
+            <ul className="space-y-1 text-xs">
+              {accuracy.risk_changes.items.slice(0, 5).map((it) => (
+                <li key={it.change_id} className="flex items-center gap-2 text-slate-600 flex-wrap">
+                  <span className="text-slate-400 w-20 shrink-0">{it.changed_at?.slice(5, 16).replace('T', ' ')}</span>
+                  <Link to={`/tasks/${it.task_id}`} className="text-ink-700 hover:text-brand-600">
+                    Task #{it.task_id}
+                  </Link>
+                  <span className={`badge ring-1 ${accuracyLevelClass(it.level)}`}>
+                    {accuracyLevelLabel(it.level)} · {it.score}
+                  </span>
+                  <span className="tabular-nums">예측 {it.forecast_after?.slice(5) ?? '-'}</span>
+                  {it.worsened ? (
+                    <span className="text-red-600 font-medium">+{it.later_slip_days}일 추가 지연</span>
+                  ) : (
+                    <span className="text-slate-400">추가 지연 없음</span>
+                  )}
+                </li>
+              ))}
+            </ul>
           </div>
         )}
       </div>
