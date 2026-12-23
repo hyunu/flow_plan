@@ -29,9 +29,9 @@ services:
     depends_on:
       backend:
         condition: service_healthy
-    # 테일넷 주소에만 게시한다(기존 pianosync와 동일한 관례).
+    # 정책 대역(50000-59999)의 예약 포트 50004. 테일넷 주소에만 게시한다.
     ports:
-      - "100.85.245.79:8780:80"
+      - "100.85.245.79:50004:80"
     mem_limit: 128m
 
 volumes:

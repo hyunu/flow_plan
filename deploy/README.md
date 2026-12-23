@@ -7,7 +7,7 @@
 | 항목 | 값 |
 |---|---|
 | 서비스 ID | `flow-plan` |
-| 엔드포인트 | `http://100.85.245.79:8780` (테일넷, host 노출) |
+| 엔드포인트 | `http://100.85.245.79:50004` (테일넷, host 노출 · 허브 정책 대역 50000–59999) |
 | 컨테이너 | `backend`(FastAPI, 8000) · `ui`(Nginx, 80) |
 | DB | SQLite → named volume `flow-plan-data` (`/app/data`) |
 | 시크릿 | 서버 `.env`의 `SECRET_KEY`, `AI_PROVIDER` |

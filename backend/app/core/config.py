@@ -34,5 +34,9 @@ class Settings(BaseSettings):
     # 오늘의 챌린지: 백엔드가 전 사용자 대상으로 다시 만드는 주기(분). 최소 5분.
     challenge_sync_minutes: int = 60
 
+    # CORS 추가 허용 origin(쉼표 구분). 기본은 로컬 개발·데스크톱(localhost/127.0.0.1 모든 포트)만 허용하고,
+    # 그 외 도메인에서 직접 호출해야 하면 여기에 적는다. "*"는 전체 허용(비권장).
+    cors_origins: str = ""
+
 
 settings = Settings()

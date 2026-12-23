@@ -4,7 +4,7 @@ service:
   name: Flow Plan
   description: AI 기반 프로젝트 일정·진척 관리. FastAPI 결정적 일정 엔진(CPM/예측/지연) + React 간트·S-Curve. 일정 변경 영향(impact)과 변경 전 예측 스냅샷 비교를 제공한다.
   category: web
-  version: "0.1.0"
+  version: "0.3.0"
 source:
   repository_url: "https://github.com/hyunu/flow_plan"
   branch: main
@@ -15,9 +15,11 @@ endpoints:
   - name: web
     type: http
     exposure: host
-    host_port: 8780
+    host_port: 50004
     container: ui
     container_port: 80
+    bind_addr: 100.85.245.79
+    health_path: /health
 containers:
   - name: backend
     role: backend

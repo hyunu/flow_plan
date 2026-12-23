@@ -230,3 +230,21 @@ def test_setup_blocked_when_users_exist(client):
     assert r.json()["needs_setup"] is False
     r = client.post("/auth/setup", json={"username": "hacker", "password": "password1", "name": "x"})
     assert r.status_code == 409
+
+# ---------- CORS: 로컬 개발·데스크톱만 기본 허용, 외부 도메인 차단 ----------
+def test_cors_allows_local_dev_origin(client):
+    r = client.get("/health", headers={"Origin": "http://localhost:5174"})
+    assert r.status_code == 200
+    assert r.headers.get("access-control-allow-origin") in ("http://localhost:5174", "*")
+
+
+def test_cors_allows_desktop_webview_origin(client):
+    # 데스크톱 앱은 127.0.0.1의 임의 포트에서 UI를 서빙한다.
+    r = client.get("/health", headers={"Origin": "http://127.0.0.1:53123"})
+    assert r.headers.get("access-control-allow-origin") in ("http://127.0.0.1:53123", "*")
+
+
+def test_cors_blocks_unknown_origin(client):
+    r = client.get("/health", headers={"Origin": "https://evil.example"})
+    assert r.status_code == 200
+    assert "access-control-allow-origin" not in r.headers

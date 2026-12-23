@@ -45,12 +45,24 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# CORS: 기본은 로컬 개발(Vite)·데스크톱 WebView(localhost/127.0.0.1 모든 포트)만 허용한다.
+# 배포본은 Nginx가 같은 오리진에서 /api를 프록시하므로 CORS가 필요 없다.
+# 다른 도메인에서 직접 호출해야 하면 CORS_ORIGINS에 쉼표로 구분해 추가한다.
+_cors_extra = [o.strip().rstrip("/") for o in (settings.cors_origins or "").split(",") if o.strip()]
+if "*" in _cors_extra:
+    _cors_opts = {"allow_origins": ["*"], "allow_origin_regex": None}
+else:
+    _cors_opts = {
+        "allow_origins": _cors_extra,
+        "allow_origin_regex": r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    }
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    **_cors_opts,
 )
 
 
