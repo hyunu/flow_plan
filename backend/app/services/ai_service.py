@@ -65,24 +65,50 @@ def notice_title_from_body(body: str, fallback: str = "오늘의 챌린지를 �
 
 
 def _figures(text: str) -> set[str]:
-    """날짜와 두 자리 이상 숫자만 뽑는다(표기 차이는 정규화)."""
+    """날짜와 두 자리 이상 숫자만 뽑는다(표기 차이는 정규화).
+
+    ISO(2027-08-23)·점/슬래시(2027.08.23)뿐 아니라 한국식 표기(2027년 8월 23일,
+    2027년 8월)도 같은 토큰으로 정규화해, 표기 차이 때문에 근거 있는 날짜가
+    '근거에 없는 숫자'로 오판되지 않게 한다.
+    """
     norm = re.sub(
         r"(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})",
         lambda m: f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}",
         text or "",
     )
+    norm = re.sub(
+        r"(\d{4})\s*년\s*(\d{1,2})\s*월(?:\s*(\d{1,2})\s*일)?",
+        lambda m: f"{m.group(1)}-{int(m.group(2)):02d}"
+        + (f"-{int(m.group(3)):02d}" if m.group(3) else ""),
+        norm,
+    )
     out: set[str] = set()
-    for m in re.findall(r"\d{4}-\d{2}-\d{2}|\d+(?:\.\d+)?", norm):
+    for m in re.findall(r"\d{4}-\d{2}-\d{2}|\d{4}-\d{2}|\d+(?:\.\d+)?", norm):
         if "-" in m or len(m.replace(".", "")) >= 2:
             out.add(m)
     return out
 
 
 def _numbers_preserved(source: str, output: str) -> bool:
-    """AI 출력의 날짜·주요 숫자가 근거(source)에 있는 값인지 확인한다."""
+    """AI 출력의 날짜·주요 숫자가 근거(source)에 있는 값인지 확인한다.
+
+    연도 단독('2027년')·연-월('2027년 8월') 표기는 근거의 날짜 일부와 일치하면
+    허용한다. 표기 방식 차이로 근거 있는 내용이 폐기되지 않게 하기 위함이다.
+    """
     if not output:
         return False
-    return not (_figures(output) - _figures(source))
+    src = _figures(source)
+    extra = _figures(output) - src
+    if not extra:
+        return True
+    src_dates = [t for t in src if "-" in t]
+
+    def _covered(tok: str) -> bool:
+        if re.fullmatch(r"\d{4}", tok) or re.fullmatch(r"\d{4}-\d{2}", tok):
+            return any(d.startswith(tok + "-") for d in src_dates)
+        return False
+
+    return all(_covered(t) for t in extra)
 
 
 def ai_is_enabled() -> bool:
@@ -823,6 +849,8 @@ def analyze_project_risk(db: Session, project: Project) -> AIAnalysis:
 
     content = fallback
     basis = "deterministic"
+    reason = "mock"
+    extra_figures: list[str] = []
     if provider.name != "mock":
         delayed_n = len([t for t in result.tasks if t.delay_days > 0 and t.status != "completed"])
         issue_n = db.query(Task).filter_by(project_id=project.id, is_issue=True, is_deleted=False).count()
@@ -858,30 +886,36 @@ def analyze_project_risk(db: Session, project: Project) -> AIAnalysis:
         if parsed and _numbers_preserved(facts, body):
             content = body
             basis = "ai"
+            reason = "ok"
         else:
             basis = "deterministic-fallback"
             if not raw:
+                reason = "no_response"
                 log.warning("AI 브리핑 응답 없음 provider=%s", provider.name)
             elif not parsed:
+                reason = "parse_error"
                 log.warning("AI 브리핑 JSON 파싱 실패: %s", raw[:200])
             else:
-                extra = sorted(_figures(body) - _figures(facts))[:10]
-                log.warning("AI 브리핑 숫자 검증 실패 extra=%s", extra)
+                reason = "numbers_mismatch"
+                extra_figures = sorted(_figures(body) - _figures(facts))[:10]
+                log.warning("AI 브리핑 숫자 검증 실패 extra=%s", extra_figures)
+
+    sources_payload = {
+        "basis": basis,
+        "reason": reason,
+        "schedule": result.project_forecast_finish.isoformat() if result.project_forecast_finish else None,
+        "expected_delay_days": result.expected_delay_days,
+        "actual_progress": result.actual_progress,
+        "plan_progress": result.plan_progress,
+    }
+    if extra_figures:
+        sources_payload["extra"] = extra_figures
 
     analysis = AIAnalysis(
         project_id=project.id,
         analysis_type="risk",
         content=content,
-        sources=json.dumps(
-            {
-                "basis": basis,
-                "schedule": result.project_forecast_finish.isoformat() if result.project_forecast_finish else None,
-                "expected_delay_days": result.expected_delay_days,
-                "actual_progress": result.actual_progress,
-                "plan_progress": result.plan_progress,
-            },
-            ensure_ascii=False,
-        ),
+        sources=json.dumps(sources_payload, ensure_ascii=False),
     )
     db.add(analysis)
     db.commit()
@@ -899,6 +933,7 @@ def personalize_risk_summary(
     critical: list[TaskResult],
     issues: list[Task],
     user_load: list[dict],
+    ai_meta: dict | None = None,
 ) -> str:
     """한두 줄 전체 요약 + 필요할 때만 문제·개선책 + 역할별 행동."""
     delayed_cp = [t for t in critical if t.delay_days > 0]
@@ -910,6 +945,9 @@ def personalize_risk_summary(
     is_leader = role_name in ("System Administrator", "Project Manager")
     for_you: list[dict] = []
     payload: dict = {"personalized": True}
+    # 브리핑이 AI인지 결정적 폴백인지(사유 포함) UI에 알리기 위한 메타.
+    if ai_meta is not None:
+        payload["ai_meta"] = ai_meta
 
     if delay > 0 and delayed_cp:
         payload["brief"] = (

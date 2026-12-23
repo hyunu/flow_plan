@@ -139,8 +139,10 @@ def test_numbers_preserved_rejects_invented():
 
 def test_risk_analysis_mock_never_stores_mock_text(db):
     """mock 프로바이더에서는 [Mock...] 텍스트를 저장하지 않고 결정적 JSON을 만든다."""
+    from datetime import date
     from app.models.entities import AIAnalysis
     from app.services.ai_service import analyze_project_risk
+    from app.services.schedule_service import compute_project_schedule
 
     project = db.get(Project, 1)
     analysis = analyze_project_risk(db, project)
@@ -150,8 +152,10 @@ def test_risk_analysis_mock_never_stores_mock_text(db):
     assert data["basis"] == "deterministic"
     assert data["headline"] and data["situation"]
     assert data["risks"] or data["recommendations"]
-    # 근거에 실제 수치가 들어있다
-    assert "2027-02-17" in analysis.content or "2027-04" in analysis.content
+    # 근거에 실제 수치가 들어있다 — 오늘 기준 엔진이 계산한 예측 완료일이 그대로 들어가야 한다.
+    # (날짜를 하드코딩하면 시간이 지날수록 깨지므로 현재 엔진 결과와 비교한다)
+    result = compute_project_schedule(db, project, date.today())
+    assert str(result.project_forecast_finish) in analysis.content
 
 
 def test_risk_analysis_falls_back_when_ai_invents_numbers(db, monkeypatch):
@@ -204,3 +208,51 @@ def test_personalize_exposes_ai_brief(db):
     )
     assert payload["ai_brief"].startswith("테스트 헤드라인")
     assert payload["ai_watch"] == "다음 주 확인"
+
+
+def test_numbers_preserved_korean_date_forms():
+    """한국식 날짜·연도 단독 표기도 근거의 날짜와 같으면 통과해야 한다(오탐 방지)."""
+    from app.services.ai_service import _numbers_preserved
+
+    facts = "계획 완료일: 2027-02-17 / 예상 완료일: 2027-08-23 / 예상 지연: 187일"
+    assert _numbers_preserved(facts, "2027년 8월 23일 완료 예정, 187일 지연")
+    assert _numbers_preserved(facts, "2027년 기준 예상 완료 2027-08-23")
+    assert _numbers_preserved(facts, "2027.08.23 완료")
+    assert not _numbers_preserved(facts, "2027년 9월 1일 완료 예정")  # 근거에 없는 날짜
+    assert not _numbers_preserved(facts, "990일 지연")  # 근거에 없는 숫자
+
+
+def test_risk_analysis_records_basis_and_reason(db):
+    """브리핑 sources에 basis와 사유(reason)를 남긴다(이 테스트 환경은 mock)."""
+    import json
+    from app.services.ai_service import analyze_project_risk
+
+    project = db.get(Project, 1)
+    a = analyze_project_risk(db, project)
+    src = json.loads(a.sources)
+    assert src["basis"] in ("deterministic", "deterministic-fallback", "ai")
+    assert src["reason"] == "mock"
+
+
+def test_personalize_exposes_ai_meta(db):
+    """요약 payload에 AI 생성 근거(basis/reason/generated_at)가 노출된다."""
+    import json
+    from app.services.ai_service import personalize_risk_summary
+    from app.services.schedule_service import compute_project_schedule
+
+    project = db.get(Project, 1)
+    result = compute_project_schedule(db, project)
+    user = db.query(User).filter_by(username="pm_a").one()
+    payload = json.loads(
+        personalize_risk_summary(
+            None,
+            user=user, result=result, my_task_ids=set(), role_name="Project Manager",
+            delayed=[], critical=[], issues=[], user_load=[],
+            ai_meta={"basis": "deterministic-fallback", "reason": "numbers_mismatch",
+                     "generated_at": "2026-12-23T10:00:00", "extra": ["2027"]},
+        )
+    )
+    meta = payload["ai_meta"]
+    assert meta["basis"] == "deterministic-fallback"
+    assert meta["reason"] == "numbers_mismatch"
+    assert meta["extra"] == ["2027"]

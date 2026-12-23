@@ -155,6 +155,21 @@ def project_dashboard(project_id: int, db: Session = Depends(get_db), user: User
         for t in db.query(Task).filter_by(project_id=project.id, is_deleted=False).all()
         if any(a.user_id == user.id for a in t.assignments)
     }
+    # 브리핑 생성 근거(어떤 AI를 썼는지, 폴백 사유가 무엇인지)를 대시보드 응답에 함께 내려준다.
+    ai_meta = None
+    if latest_analysis:
+        try:
+            analysis_src = json.loads(latest_analysis.sources or "{}")
+        except (ValueError, TypeError):
+            analysis_src = {}
+        ai_meta = {
+            "basis": analysis_src.get("basis") or "deterministic",
+            "reason": analysis_src.get("reason"),
+            "generated_at": latest_analysis.created_at.isoformat() if latest_analysis.created_at else None,
+        }
+        if analysis_src.get("extra"):
+            ai_meta["extra"] = analysis_src["extra"][:5]
+
     ai_summary = personalize_risk_summary(
         latest_analysis.content if latest_analysis else None,
         user=user,
@@ -165,6 +180,7 @@ def project_dashboard(project_id: int, db: Session = Depends(get_db), user: User
         critical=critical,
         issues=issues,
         user_load=list(user_load.values()),
+        ai_meta=ai_meta,
     )
 
     # 실제 지연이 반영된(예측 기준) 임계경로의 최대 지연 — 리스크 등급의 근거.

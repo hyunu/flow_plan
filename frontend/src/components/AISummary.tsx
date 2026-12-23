@@ -16,11 +16,25 @@ interface RiskData {
   /** 검증된 AI 브리핑(엔진 수치 유지) — 있으면 요약 아래에 덧붙인다 */
   ai_brief?: string
   ai_watch?: string
+  /** 브리핑 생성 근거: AI 해설인지, 결정적 폴백인지(사유 포함) */
+  ai_meta?: {
+    basis?: string
+    reason?: string
+    generated_at?: string
+    extra?: string[]
+  }
   needs_detail?: boolean
   problems?: LineItem[]
   remedies?: LineItem[]
   audience_label?: string
   for_you?: LineItem[]
+}
+
+const AI_FALLBACK_REASON: Record<string, string> = {
+  no_response: 'AI 응답 없음·시간 초과',
+  parse_error: 'AI 응답 형식 오류',
+  numbers_mismatch: 'AI 숫자 검증 불일치',
+  mock: 'AI 비활성(mock)',
 }
 
 function toId(v?: number | string | null): number | null {
@@ -144,6 +158,34 @@ export function AISummary({
 
   return (
     <div className="ai-summary space-y-3" style={{ fontFamily: 'LGSmart, sans-serif' }}>
+      {data?.ai_meta && (
+        <div className="flex items-center flex-wrap gap-1.5 text-[11px] text-slate-400">
+          {data.ai_meta.basis === 'ai' ? (
+            <span className="badge bg-brand-50 text-brand-600 ring-1 ring-brand-200">AI 해설</span>
+          ) : (
+            <span
+              className="badge bg-slate-100 text-slate-500 ring-1 ring-slate-200"
+              title="엔진 계산값으로 만든 결정적 브리핑입니다."
+            >
+              결정적 브리핑
+            </span>
+          )}
+          {data.ai_meta.basis !== 'ai' && data.ai_meta.reason && data.ai_meta.reason !== 'ok' && (
+            <span
+              title={
+                data.ai_meta.extra?.length
+                  ? `근거에 없는 숫자: ${data.ai_meta.extra.join(', ')}`
+                  : undefined
+              }
+            >
+              AI 폴백: {AI_FALLBACK_REASON[data.ai_meta.reason] ?? data.ai_meta.reason}
+            </span>
+          )}
+          {data.ai_meta.generated_at && (
+            <span>생성 {data.ai_meta.generated_at.slice(5, 16).replace('T', ' ')}</span>
+          )}
+        </div>
+      )}
       {data?.brief && (
         <p className="text-[14px] text-ink-800 leading-relaxed">
           <RichText text={data.brief} />
