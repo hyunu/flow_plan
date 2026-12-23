@@ -314,3 +314,45 @@ def test_assignment_hours_cap_daily_capacity():
     a = next(x for x in r.tasks if x.task_id == 1)
     assert a.forecast_finish == date(2026, 12, 2)
     assert a.delay_days == 1
+
+
+# ---------- 부모(요약) 태스크 예측 회귀 ----------
+def test_parent_summary_does_not_add_own_workload_to_forecast():
+    """부모(요약) 태스크의 자체 작업량은 예측 기간에 더해지지 않고 자식 결과를 따른다."""
+    cal = _cal()
+    parent = EngineTaskInput(
+        id=1, title="부모", plan_start=date(2026, 9, 1), plan_end=date(2026, 9, 30),
+        workload=400, status="in_progress",
+    )
+    child = EngineTaskInput(
+        id=2, title="자식", plan_start=date(2026, 9, 1), plan_end=date(2026, 9, 3),
+        workload=24, status="in_progress", parent_id=1,
+    )
+    r = run_schedule_engine([parent, child], [], cal, today=date(2026, 9, 1))
+    p = next(t for t in r.tasks if t.task_id == 1)
+    c = next(t for t in r.tasks if t.task_id == 2)
+    assert c.forecast_finish == date(2026, 9, 3)
+    assert p.forecast_finish == c.forecast_finish
+    assert r.project_forecast_finish == date(2026, 9, 3)
+
+
+def test_parent_forecast_waits_for_delayed_child():
+    """부모의 예측 완료일은 가장 늦은 자식의 예측 완료일과 같다."""
+    cal = _cal()
+    parent = EngineTaskInput(
+        id=1, title="부모", plan_start=date(2026, 9, 1), plan_end=date(2026, 9, 10), workload=10,
+    )
+    fast = EngineTaskInput(
+        id=2, title="빠른 자식", plan_start=date(2026, 9, 1), plan_end=date(2026, 9, 2),
+        workload=16, parent_id=1,
+    )
+    slow = EngineTaskInput(
+        id=3, title="느린 자식", plan_start=date(2026, 9, 1), plan_end=date(2026, 9, 3),
+        workload=240, parent_id=1,
+    )
+    r = run_schedule_engine([parent, fast, slow], [], cal, today=date(2026, 9, 1))
+    p = next(t for t in r.tasks if t.task_id == 1)
+    s = next(t for t in r.tasks if t.task_id == 3)
+    assert s.delay_days > 0
+    assert p.forecast_finish == s.forecast_finish
+    assert r.project_forecast_finish == s.forecast_finish

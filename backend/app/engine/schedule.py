@@ -315,15 +315,6 @@ def run_schedule_engine(
     for t in tasks:
         if t.id not in nodes:
             continue
-        # 담당자별 가용시간 — 개인 캘린더가 없으면 프로젝트 기본(8h)로 본다.
-        # 배정 시간(각 담당자가 이 태스크에 쓸 수 있는 시간)을 함께 넘겨 하루 처리량을 제한한다.
-        user_specs = [
-            (user_cals.get(uid) or UserCalendarSpec(), float(hours))
-            for (uid, hours) in t.assignments
-            if hours > 0
-        ]
-        progress = t.effective_progress
-        ff = _forecast_finish_for_task(t, project_cal, today, progress, user_specs, velocity)
 
         if t.status == "completed":
             # 완료 태스크를 예측망에서 빼면 그 (선행→후속) 의존성이 사라져
@@ -340,6 +331,30 @@ def run_schedule_engine(
             )
             forecast_finish_map[t.id] = finish
             continue
+
+        if t.id in child_ids:
+            # 부모(요약) 태스크: 자체 작업량을 예측 기간에 더하지 않는다(이중 집계 방지).
+            # 1일짜리 요약 노드로 두고, 자식→부모 암시적 의존(FS, lag=-1)을 걸어
+            # 부모의 예측 완료일이 가장 늦은 자식의 완료일과 같아지게 한다.
+            forecast_nodes[t.id] = TaskNode(
+                id=t.id,
+                title=t.title,
+                duration=1,
+                plan_start=t.plan_start,
+                start_floor=today,
+            )
+            forecast_finish_map[t.id] = t.plan_end
+            continue
+
+        # 담당자별 가용시간 — 개인 캘린더가 없으면 프로젝트 기본(8h)로 본다.
+        # 배정 시간(각 담당자가 이 태스크에 쓸 수 있는 시간)을 함께 넘겨 하루 처리량을 제한한다.
+        user_specs = [
+            (user_cals.get(uid) or UserCalendarSpec(), float(hours))
+            for (uid, hours) in t.assignments
+            if hours > 0
+        ]
+        progress = t.effective_progress
+        ff = _forecast_finish_for_task(t, project_cal, today, progress, user_specs, velocity)
 
         if ff:
             # 예측 기간 = "잔여 작업 기간"(max(계획시작, 오늘) ~ 예측완료).
@@ -359,7 +374,15 @@ def run_schedule_engine(
         else:
             forecast_nodes[t.id] = TaskNode(id=t.id, title=t.title, duration=nodes[t.id].duration, plan_start=t.plan_start)
 
-    f_network = build_network(list(forecast_nodes.values()), edges, project_cal)
+    # 자식→부모 암시적 의존(부모는 요약). 명시적 의존이 이미 있으면 중복 추가하지 않는다.
+    forecast_edges = list(edges)
+    edge_pairs = {(e.predecessor_id, e.successor_id) for e in edges}
+    for t in tasks:
+        if t.parent_id and t.id in forecast_nodes and t.parent_id in forecast_nodes:
+            if (t.id, t.parent_id) not in edge_pairs:
+                forecast_edges.append(Edge(t.id, t.parent_id, -1, "FS"))
+                edge_pairs.add((t.id, t.parent_id))
+    f_network = build_network(list(forecast_nodes.values()), forecast_edges, project_cal)
     forecast_finish = f_network.compute()
 
     # 4) 결과 조립
