@@ -110,3 +110,16 @@ pytest tests/ -q            # 보안(18) + 일정 엔진(9) = 27개
 - 개발 단계: `/reports` 페이지의 **"이메일 발송" 버튼**으로 수동 발송
 - 관리자 설정 페이지에서 SMTP(호스트/포트/계정/From)를 설정하고, 사용자별 데일리/위클리 수신 권한을 조정
 - AI 쿼터(429) 발생 시 자동 재시도/백오프, 리포트가 이미 있으면 재사용
+## E2E 검증 (실서버)
+
+배포된 서버에 신규 프로젝트 2개를 만들어 일정 엔진·변경 영향/리스크·AI 해설·동시 편집(409/presence)·
+권한(RBAC/IDOR)·예측 정확도·백로그 속도 보정을 검증하는 스크립트입니다(검증 후 프로젝트는 soft delete).
+
+```bash
+backend/.venv/bin/python scripts/verify_e2e.py \
+  --base-url http://localhost:8000/api        # 기본값: N100 배포 서버 (/api 포함)
+# --keep  옵션: 검증 프로젝트를 삭제하지 않고 남김
+```
+
+계정/주소는 환경변수로 바꿀 수 있습니다: `FLOWPLAN_BASE_URL`, `FLOWPLAN_ADMIN`, `FLOWPLAN_PM`,
+`FLOWPLAN_MEMBER`, `FLOWPLAN_OUTSIDER` (기본값은 시드 계정).
