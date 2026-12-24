@@ -200,9 +200,11 @@ def display_finishes(db: Session, project: Project, result: ScheduleResult) -> t
     open_ms = next((m for m in reversed(milestones) if m.end_date), None)
     if open_ms:
         planned = open_ms.end_date
+        # 마일스톤(오픈)이 엔진 계획 완료일보다 이르면(시드 데이터 불일치) 더 늦은 엔진 계획을 쓴다.
+        # 그래야 표시 계획→예측, 지연일, 계획/예측 곡선·리포트 수치가 서로 일치한다.
+        if result.project_planned_finish and result.project_planned_finish > planned:
+            planned = result.project_planned_finish
         forecast = planned + timedelta(days=result.expected_delay_days)
-        # 마일스톤+지연일이 엔진 예측 완료일보다 이르면 표시 예측이 실제 곡선(end)보다
-        # 짧아 보이므로, 더 늦은 쪽(엔진 예측)을 표시한다.
         if result.project_forecast_finish and result.project_forecast_finish > forecast:
             forecast = result.project_forecast_finish
         return planned, forecast

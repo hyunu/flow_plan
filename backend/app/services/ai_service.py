@@ -655,7 +655,9 @@ def _bullet_tasks(tasks: list[TaskResult], limit: int = 8) -> str:
 
 def generate_daily_report(db: Session, user: User, today: date | None = None) -> DailyReport:
     today = today or date.today()
-    project_rows = _accessible_projects(db, user, member_scope=True)
+    role = user.role.name if user.role else ""
+    # 멤버는 담당 Task만, PM·관리자는 프로젝트 전체 일일 리포트를 받는다.
+    project_rows = _accessible_projects(db, user, member_scope=(role == "Project Member"))
 
     blocks: list[str] = [
         f"# {today.isoformat()} 일일 리포트 — {user.name}",
@@ -1347,3 +1349,12 @@ def generate_change_comment(db: Session, change: ScheduleChange, project: Projec
     db.add(row)
     db.commit()
     return {"change_id": change.id, "basis": basis, "reason": reason, "comment": comment}
+
+
+def expire_project_challenges(db: Session, project_id: int) -> int:
+    """프로젝트 삭제(soft) 시 해당 프로젝트의 열린 챌린지를 만료해 목록에 남지 않게 한다."""
+    return (
+        db.query(Challenge)
+        .filter(Challenge.project_id == project_id, Challenge.status == "open")
+        .update({"status": "expired"}, synchronize_session=False)
+    )

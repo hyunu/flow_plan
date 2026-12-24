@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.ratelimit import rate_limit
 from app.core.security import get_current_user
-from app.models.entities import Challenge, ChallengeResponse, Notification, User
+from app.models.entities import Challenge, ChallengeResponse, Notification, Project, User
 from app.schemas import ChallengeRead, ChallengeResponseCreate, ChallengeResponseRead
 from app.services.ai_service import generate_user_challenges
 
@@ -24,7 +24,8 @@ def list_my_challenges(db: Session = Depends(get_db), user: User = Depends(get_c
     """열린 챌린지를 위험도 순으로 반환한다(같은 등급은 최근 생성 순)."""
     rows = (
         db.query(Challenge)
-        .filter_by(user_id=user.id, status="open")
+        .join(Project, Challenge.project_id == Project.id)
+        .filter(Challenge.user_id == user.id, Challenge.status == "open", Project.is_deleted.is_(False))
         .order_by(Challenge.created_at.desc())
         .all()
     )

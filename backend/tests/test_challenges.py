@@ -315,9 +315,10 @@ def test_display_forecast_uses_later_of_milestone_and_engine(db):
     db.commit()
     result = compute_project_schedule(db, project)
     planned, forecast = display_finishes(db, project, result)
-    assert planned == ms_date
-    assert forecast == max(ms_date, result.project_forecast_finish)
+    expected_planned = max(ms_date, result.project_planned_finish)
+    assert planned == expected_planned
     assert forecast >= result.project_forecast_finish
+    assert forecast == max(expected_planned + timedelta(days=result.expected_delay_days), result.project_forecast_finish)
 
 
 def test_forecast_milestones_follow_forecast_curve():
@@ -372,3 +373,33 @@ def test_admin_with_only_deleted_memberships_gets_challenges_and_report(db):
     rep = generate_daily_report(db, admin)
     assert "볼 프로젝트가 없습니다" not in rep.content
     assert "Project A" in rep.content
+
+
+def test_pm_daily_report_covers_whole_project(db):
+    """PM 일일 리포트는 본인 담당만이 아니라 소속 프로젝트 전체 지연·임계를 담는다."""
+    pm = db.query(User).filter_by(username="pm_a").one()
+    rep = generate_daily_report(db, pm)
+    assert "Project A" in rep.content
+    # pm_a 담당이 아닌 태스크가 하나 이상 리포트 본문에 포함돼야 한다(프로젝트 전체 범위)
+    owned = {a.task_id for a in db.query(TaskAssignment).filter_by(user_id=pm.id).all()}
+    titles = [
+        t.title.strip()
+        for t in db.query(Task).filter(Task.project_id == 1, Task.is_deleted.is_(False)).all()
+        if t.id not in owned and t.title and t.title.strip()
+    ]
+    assert any(title in rep.content for title in titles), "pm_a 담당이 아닌 프로젝트 태스크가 리포트에 없다"
+
+
+def test_project_delete_expires_open_challenges(db):
+    """프로젝트 삭제 시 해당 프로젝트의 열린 챌린지는 만료된다."""
+    from app.services.ai_service import expire_project_challenges
+
+    ch = Challenge(user_id=1, project_id=1, task_id=1, priority="WARNING", category="delay",
+                   message="테스트", status="open")
+    db.add(ch)
+    db.commit()
+    n = expire_project_challenges(db, 1)
+    db.commit()
+    assert n >= 1
+    db.refresh(ch)
+    assert ch.status == "expired"

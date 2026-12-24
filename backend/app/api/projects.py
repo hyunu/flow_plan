@@ -153,6 +153,9 @@ def delete_project(project_id: int, db: Session = Depends(get_db), user: User = 
     project = get_project_or_403(db, project_id, user)
     require_perm(db, user, "project.delete", project)
     project.is_deleted = True  # Soft delete
+    from app.services.ai_service import expire_project_challenges
+
+    expire_project_challenges(db, project.id)
     audit(db, user.id, "delete", "Project", project.id, reason="프로젝트 삭제(soft)")
     db.commit()
     return {"message": "deleted"}

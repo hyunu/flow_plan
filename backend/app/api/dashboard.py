@@ -242,7 +242,7 @@ def project_dashboard(project_id: int, db: Session = Depends(get_db), user: User
         "progress_gap": result.progress_gap,
         "planned_finish": display_planned_finish,
         "forecast_finish": display_forecast_finish,
-        "expected_delay_days": result.expected_delay_days,
+        "expected_delay_days": display_delay_days,
         "critical_delay_days": critical_delay_days,
         "risk_level": risk_level,
         "plan_curve": [{"date": d.isoformat(), "pct": pct} for d, pct in result.plan_curve],
