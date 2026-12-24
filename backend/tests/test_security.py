@@ -267,22 +267,22 @@ def test_request_log_written_as_json(client, caplog):
     assert data["duration_ms"] >= 0
 
 
-def test_delete_project_purges_related_data(client, admin):
-    """프로젝트 삭제 시 연관 데이터(태스크·이력·예측·챌린지·리포트 등)를 모두 제거한다."""
+def test_delete_project_is_soft_delete_and_hidden(client, admin):
+    """프로젝트 삭제는 soft delete: 데이터 보존, 조회·챌린지·오늘 리포트에서는 제외된다."""
     from datetime import date
 
     h = _auth(admin["access_token"])
-    r = client.post("/projects", headers=h, json={"name": "삭제 대상 프로젝트"})
+    r = client.post("/projects", headers=h, json={"name": "삭제 대상 프로젝트(soft)"})
     assert r.status_code == 200, r.text
     pid = r.json()["id"]
+    # 과거 계획일 → 지연 태스크가 되어 챌린지가 생성된다
     a = client.post("/tasks", headers=h, json={"project_id": pid, "title": "A",
-        "plan_start": "2027-02-01", "plan_end": "2027-02-05", "workload": 40}).json()["id"]
+        "plan_start": "2026-11-02", "plan_end": "2026-11-06", "workload": 40}).json()["id"]
     b = client.post("/tasks", headers=h, json={"project_id": pid, "title": "B",
-        "plan_start": "2027-02-08", "plan_end": "2027-02-10", "workload": 24}).json()["id"]
+        "plan_start": "2026-11-09", "plan_end": "2026-11-10", "workload": 24}).json()["id"]
     client.post("/dependencies", headers=h, json={"predecessor_id": a, "successor_id": b, "dependency_type": "FS"})
     client.post(f"/tasks/{a}/assignments", headers=h, json={"user_id": 1, "workload_hours": 40})
-    client.put(f"/tasks/{a}", headers=h, json={"plan_end": "2027-02-04", "change_reason": "삭제 테스트"})
-    client.post(f"/projects/{pid}/ai-risk-analysis", headers=h)
+    client.put(f"/tasks/{a}", headers=h, json={"plan_end": "2026-11-05", "change_reason": "삭제 테스트"})
     client.post("/challenges/generate", headers=h)
     client.post(f"/reports/weekly/generate/{pid}", headers=h)
     client.get(f"/dashboard/projects/{pid}", headers=h)
@@ -291,49 +291,42 @@ def test_delete_project_purges_related_data(client, admin):
 
     from app.core.database import SessionLocal
     from app.models.entities import (
-        AIAnalysis, Baseline, Challenge, DailyReport, EditPresence, Forecast, Milestone, Project,
-        ProjectCalendar, ProjectMember, ProjectCalendarEntry, ProgressSnapshot, ScheduleChange,
-        Task, TaskAssignment, TaskDependency, WeeklyReport,
+        AuditLog, Challenge, DailyReport, Milestone, Project, ProjectMember, ScheduleChange, Task, WeeklyReport,
     )
 
     db = SessionLocal()
     try:
         db.add(Milestone(project_id=pid, name="오픈"))
-        db.add(Baseline(project_id=pid, snapshot="{}"))
         db.commit()
         rep = db.query(DailyReport).filter_by(user_id=1, report_date=date.today()).first()
-        assert "삭제 대상 프로젝트" in rep.content
-        cal_ids = [c[0] for c in db.query(ProjectCalendar.id).filter_by(project_id=pid).all()]
+        assert "삭제 대상 프로젝트(soft)" in rep.content
+        assert db.query(Challenge).filter_by(project_id=pid).count() >= 1
     finally:
         db.close()
 
     r = client.delete(f"/projects/{pid}", headers=h)
-    assert r.status_code == 200, r.text
-    assert r.json()["purged"]["projects"] == 1
+    assert r.status_code == 200 and r.json()["message"] == "deleted"
     assert client.get(f"/projects/{pid}", headers=h).status_code == 404
+    listed = [p["id"] for p in client.get("/projects", headers=h).json()]
+    assert pid not in listed
+    chs = client.post("/challenges/generate", headers=h).json()
+    assert all(c.get("project_id") != pid for c in chs) and len(chs) > 0
 
     db = SessionLocal()
     try:
         db.expire_all()
-        assert db.get(Project, pid) is None
-        assert db.query(Task).filter_by(project_id=pid).count() == 0
-        assert db.query(TaskDependency).filter(
-            (TaskDependency.predecessor_id.in_([a, b])) | (TaskDependency.successor_id.in_([a, b]))
-        ).count() == 0
-        assert db.query(TaskAssignment).filter(TaskAssignment.task_id.in_([a, b])).count() == 0
-        assert db.query(ScheduleChange).filter(ScheduleChange.task_id.in_([a, b])).count() == 0
-        assert db.query(Milestone).filter_by(project_id=pid).count() == 0
-        assert db.query(Baseline).filter_by(project_id=pid).count() == 0
-        assert db.query(Forecast).filter_by(project_id=pid).count() == 0
-        assert db.query(Challenge).filter_by(project_id=pid).count() == 0
-        assert db.query(WeeklyReport).filter_by(project_id=pid).count() == 0
-        assert db.query(AIAnalysis).filter_by(project_id=pid).count() == 0
-        assert db.query(ProgressSnapshot).filter_by(project_id=pid).count() == 0
-        assert db.query(EditPresence).filter_by(project_id=pid).count() == 0
-        assert db.query(ProjectMember).filter_by(project_id=pid).count() == 0
-        assert db.query(ProjectCalendar).filter_by(project_id=pid).count() == 0
-        assert db.query(ProjectCalendarEntry).filter(ProjectCalendarEntry.calendar_id.in_(cal_ids)).count() == 0
+        proj = db.get(Project, pid)
+        assert proj is not None and proj.is_deleted is True  # 행은 보존(soft delete)
+        assert db.query(Task).filter_by(project_id=pid).count() == 2
+        assert db.query(ScheduleChange).filter(ScheduleChange.task_id.in_([a, b])).count() == 1
+        assert db.query(Milestone).filter_by(project_id=pid).count() == 1
+        assert db.query(WeeklyReport).filter_by(project_id=pid).count() == 1
+        assert db.query(ProjectMember).filter_by(project_id=pid).count() >= 1
+        # 열린 챌린지는 만료되고, 오늘 일일 리포트에서는 제거된다
+        assert db.query(Challenge).filter_by(project_id=pid, status="open").count() == 0
         rep = db.query(DailyReport).filter_by(user_id=1, report_date=date.today()).first()
-        assert "삭제 대상 프로젝트" not in (rep.content if rep else "")
+        assert "삭제 대상 프로젝트(soft)" not in (rep.content if rep else "")
+        # 감사 로그 기록
+        assert db.query(AuditLog).filter_by(action="delete", entity="Project", entity_id=pid).count() >= 1
     finally:
         db.close()

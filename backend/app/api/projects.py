@@ -152,9 +152,9 @@ def update_project(
 def delete_project(project_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     project = get_project_or_403(db, project_id, user)
     require_perm(db, user, "project.delete", project)
-    # 연관 데이터(태스크·멤버십·챌린지·예측·리포트 등)를 모두 제거한다. 감사 로그만 남긴다.
+    # 프로젝트·태스크 삭제는 모두 soft delete로 통일한다(데이터 보존, 조회·집계·챌린지에서 제외).
     from app.models.entities import Role
-    from app.services.project_purge import purge_project
+    from app.services.ai_service import expire_project_challenges
 
     affected_user_ids = {m.user_id for m in db.query(ProjectMember).filter_by(project_id=project.id).all()}
     admin_role = db.query(Role).filter_by(name="System Administrator").first()
@@ -162,11 +162,13 @@ def delete_project(project_id: int, db: Session = Depends(get_db), user: User = 
         affected_user_ids |= {
             u.id for u in db.query(User).filter(User.role_id == admin_role.id, User.is_active.is_(True)).all()
         }
-    counts = purge_project(db, project.id)
-    audit(db, user.id, "delete", "Project", project_id, reason="프로젝트 삭제(연관 데이터 제거)")
+
+    project.is_deleted = True  # Soft delete
+    expire_project_challenges(db, project.id)  # 열린 챌린지는 만료(목록에서 숨김)
+    audit(db, user.id, "delete", "Project", project.id, reason="프로젝트 삭제(soft)")
     db.commit()
 
-    # 오늘 일일 리포트를 재생성해 삭제된 프로젝트 내용이 리포트에 남지 않게 한다(실패는 무시).
+    # 오늘 일일 리포트를 재생성해 삭제된 프로젝트 내용이 오늘 리포트에 남지 않게 한다(과거 날짜는 스냅샷 유지).
     try:
         from datetime import date
 
@@ -178,7 +180,7 @@ def delete_project(project_id: int, db: Session = Depends(get_db), user: User = 
                 generate_daily_report(db, u, date.today())
     except Exception:
         db.rollback()
-    return {"message": "deleted", "purged": counts}
+    return {"message": "deleted"}
 
 
 # ---------- Members ----------
