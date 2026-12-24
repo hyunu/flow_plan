@@ -330,3 +330,39 @@ def test_delete_project_is_soft_delete_and_hidden(client, admin):
         assert db.query(AuditLog).filter_by(action="delete", entity="Project", entity_id=pid).count() >= 1
     finally:
         db.close()
+
+
+def test_hard_delete_project_admin_only_and_purges(client, admin, pm):
+    """hard=true 삭제는 시스템 관리자만 가능하고 DB에서 프로젝트·연관 데이터를 완전히 제거한다."""
+    h = _auth(admin["access_token"])
+    hp = _auth(pm["access_token"])
+    r = client.post("/projects", headers=h, json={"name": "하드 삭제 대상"})
+    assert r.status_code == 200
+    pid = r.json()["id"]
+    client.post("/tasks", headers=h, json={"project_id": pid, "title": "A",
+        "plan_start": "2027-02-01", "plan_end": "2027-02-05", "workload": 40})
+    users = {u["username"]: u["id"] for u in client.get("/users", headers=h).json()}
+    client.post(f"/projects/{pid}/members", headers=h, json={"user_id": users["pm_a"], "role_in_project": "manager"})
+
+    # PM(관리자 아님)은 완전 삭제 불가, 프로젝트 유지
+    r = client.delete(f"/projects/{pid}?hard=true", headers=hp)
+    assert r.status_code == 403
+    assert client.get(f"/projects/{pid}", headers=h).status_code == 200
+
+    # 시스템 관리자는 완전 삭제 가능 → DB에서 제거
+    r = client.delete(f"/projects/{pid}?hard=true", headers=h)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["hard"] is True and body["purged"]["projects"] == 1
+    assert client.get(f"/projects/{pid}", headers=h).status_code == 404
+
+    from app.core.database import SessionLocal
+    from app.models.entities import Project, Task
+
+    db = SessionLocal()
+    try:
+        db.expire_all()
+        assert db.get(Project, pid) is None
+        assert db.query(Task).filter_by(project_id=pid).count() == 0
+    finally:
+        db.close()

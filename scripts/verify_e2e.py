@@ -278,8 +278,9 @@ class Verifier:
             print(f"KEEP project ids: {pid}, {pid2}")
         else:
             for p in (pid, pid2):
-                r = self.c.delete(f"/projects/{p}", headers=ha)
-                self.check(f"Z cleanup project {p}", r.status_code == 200, r.status_code)
+                # E2E 잔여물이 남지 않도록 관리자 hard 삭제(DB 완전 삭제) 사용
+                r = self.c.delete(f"/projects/{p}?hard=true", headers=ha)
+                self.check(f"Z hard cleanup project {p}", r.status_code == 200 and r.json().get("hard") is True, r.status_code)
                 gone = self.c.get(f"/projects/{p}", headers=ha)
                 self.check(f"Z2 삭제한 프로젝트는 조회 불가(404)", gone.status_code == 404, gone.status_code)
 

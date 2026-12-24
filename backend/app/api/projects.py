@@ -148,39 +148,68 @@ def update_project(
     return project
 
 
-@router.delete("/{project_id}")
-def delete_project(project_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    project = get_project_or_403(db, project_id, user)
-    require_perm(db, user, "project.delete", project)
-    # 프로젝트·태스크 삭제는 모두 soft delete로 통일한다(데이터 보존, 조회·집계·챌린지에서 제외).
-    from app.models.entities import Role
-    from app.services.ai_service import expire_project_challenges
-
-    affected_user_ids = {m.user_id for m in db.query(ProjectMember).filter_by(project_id=project.id).all()}
-    admin_role = db.query(Role).filter_by(name="System Administrator").first()
-    if admin_role is not None:
-        affected_user_ids |= {
-            u.id for u in db.query(User).filter(User.role_id == admin_role.id, User.is_active.is_(True)).all()
-        }
-
-    project.is_deleted = True  # Soft delete
-    expire_project_challenges(db, project.id)  # 열린 챌린지는 만료(목록에서 숨김)
-    audit(db, user.id, "delete", "Project", project.id, reason="프로젝트 삭제(soft)")
-    db.commit()
-
-    # 오늘 일일 리포트를 재생성해 삭제된 프로젝트 내용이 오늘 리포트에 남지 않게 한다(과거 날짜는 스냅샷 유지).
+def _regenerate_today_reports(db: Session, user_ids: set[int]) -> None:
+    """삭제된 프로젝트 내용이 오늘 일일 리포트에 남지 않도록 영향 사용자 리포트를 재생성한다."""
     try:
         from datetime import date
 
         from app.services.ai_service import generate_daily_report
 
-        for uid in sorted(affected_user_ids):
+        for uid in sorted(user_ids):
             u = db.get(User, uid)
             if u is not None and u.is_active:
                 generate_daily_report(db, u, date.today())
     except Exception:
         db.rollback()
-    return {"message": "deleted"}
+
+
+def _affected_report_users(db: Session, project_id: int) -> set[int]:
+    from app.models.entities import Role
+
+    ids = {m.user_id for m in db.query(ProjectMember).filter_by(project_id=project_id).all()}
+    admin_role = db.query(Role).filter_by(name="System Administrator").first()
+    if admin_role is not None:
+        ids |= {u.id for u in db.query(User).filter(User.role_id == admin_role.id, User.is_active.is_(True)).all()}
+    return ids
+
+
+@router.delete("/{project_id}")
+def delete_project(
+    project_id: int,
+    hard: bool = False,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """프로젝트 삭제. 기본은 soft delete(숨김, 데이터 보존).
+
+    hard=true(시스템 관리자 전용)면 프로젝트와 연관 데이터(태스크·이력·예측·챌린지·리포트 등)를
+    DB에서 완전히 삭제한다. 감사 로그는 남긴다.
+    """
+    project = get_project_or_403(db, project_id, user)
+    require_perm(db, user, "project.delete", project)
+    from app.services.ai_service import expire_project_challenges
+
+    affected = _affected_report_users(db, project.id)
+
+    if hard:
+        role_name = user.role.name if user.role else ""
+        if role_name != "System Administrator":
+            raise HTTPException(status_code=403, detail="완전 삭제는 시스템 관리자만 할 수 있습니다.")
+        from app.services.project_purge import purge_project
+
+        counts = purge_project(db, project.id)
+        audit(db, user.id, "delete", "Project", project_id, reason="프로젝트 삭제(hard: DB에서 완전 삭제)")
+        db.commit()
+        _regenerate_today_reports(db, affected)
+        return {"message": "deleted", "hard": True, "purged": counts}
+
+    # 기본: soft delete — 데이터 보존, 조회·집계·챌린지에서 제외
+    project.is_deleted = True
+    expire_project_challenges(db, project.id)
+    audit(db, user.id, "delete", "Project", project.id, reason="프로젝트 삭제(soft)")
+    db.commit()
+    _regenerate_today_reports(db, affected)
+    return {"message": "deleted", "hard": False}
 
 
 # ---------- Members ----------

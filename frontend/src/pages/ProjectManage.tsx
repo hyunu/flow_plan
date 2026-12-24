@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { http } from '../api/client'
 import type { Project } from '../api/types'
-import { useCan } from '../auth/AuthContext'
+import { useAuth, useCan } from '../auth/AuthContext'
 import { saveJsonFile } from '../components/DesktopChrome'
 
 export function ProjectManage() {
   const can = useCan()
+  const { user } = useAuth()
+  const isAdmin = user?.role_name === 'System Administrator'
   const canCreate = can('project.create')
   const canDelete = can('project.delete')
   const canEdit = can('project.edit')
@@ -15,6 +17,7 @@ export function ProjectManage() {
   const [msg, setMsg] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [drop, setDrop] = useState<Project | null>(null)
+  const [hardArm, setHardArm] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
 
   const load = () => {
@@ -56,14 +59,19 @@ export function ProjectManage() {
     }
   }
 
-  const remove = async () => {
+  const remove = async (mode: 'soft' | 'hard') => {
     if (!drop) return
     setBusy(true)
     setError(null)
     try {
-      await http.del(`/projects/${drop.id}`)
-      setMsg(`${drop.name} 을(를) 삭제했습니다.`)
+      await http.del(`/projects/${drop.id}${mode === 'hard' ? '?hard=true' : ''}`)
+      setMsg(
+        mode === 'hard'
+          ? `${drop.name} 을(를) DB에서 완전 삭제했습니다.`
+          : `${drop.name} 을(를) 숨김 처리했습니다. (데이터 보존)`,
+      )
       setDrop(null)
+      setHardArm(false)
       load()
     } catch (err) {
       setError(err instanceof Error ? err.message : '삭제 실패')
@@ -135,7 +143,7 @@ export function ProjectManage() {
                     <button
                       type="button"
                       className="btn-ghost !py-1.5 !text-[12px] text-red-600"
-                      onClick={() => setDrop(p)}
+                      onClick={() => { setDrop(p); setHardArm(false) }}
                     >
                       삭제
                     </button>
@@ -155,15 +163,49 @@ export function ProjectManage() {
           <div className="w-full max-w-sm bg-card rounded-2xl shadow-lift ring-1 ring-slate-200 p-6">
             <h3 className="font-semibold text-ink-900">프로젝트 삭제</h3>
             <p className="text-sm text-slate-500 mt-2 leading-relaxed">
-              <b>{drop.name}</b> 을(를) 목록에서 뺍니다. 백업을 받아 두지 않으면 복구하기 어렵습니다.
+              <b>{drop.name}</b> 처리 방법을 선택하세요.
             </p>
-            <div className="flex justify-end gap-2 mt-6">
-              <button className="btn-secondary" onClick={() => setDrop(null)}>
+            <div className="text-xs text-slate-500 mt-2 space-y-1 leading-relaxed">
+              <p>
+                <b>숨기기</b>: 목록·집계에서 제외하고 데이터(태스크·이력·예측 등)는 DB에 보존합니다.
+              </p>
+              {isAdmin && (
+                <p className="text-red-600">
+                  <b>완전 삭제</b>: 태스크·일정 이력·예측·챌린지·리포트 등 연관 데이터를 DB에서 영구
+                  제거합니다. 되돌릴 수 없습니다(백업 JSON으로만 복원 가능).
+                </p>
+              )}
+            </div>
+            {hardArm && (
+              <p className="text-xs font-semibold text-red-600 mt-3">
+                정말로 DB에서 완전 삭제할까요? 이 작업은 되돌릴 수 없습니다.
+              </p>
+            )}
+            <div className="flex justify-end gap-2 mt-6 flex-wrap">
+              <button className="btn-secondary" onClick={() => { setDrop(null); setHardArm(false) }}>
                 취소
               </button>
-              <button className="btn bg-red-600 text-white hover:bg-red-700" disabled={busy} onClick={() => void remove()}>
-                삭제
+              <button className="btn-secondary" disabled={busy} onClick={() => void remove('soft')}>
+                숨기기
               </button>
+              {isAdmin && !hardArm && (
+                <button
+                  className="btn bg-red-600 text-white hover:bg-red-700"
+                  disabled={busy}
+                  onClick={() => setHardArm(true)}
+                >
+                  완전 삭제…
+                </button>
+              )}
+              {isAdmin && hardArm && (
+                <button
+                  className="btn bg-red-700 text-white hover:bg-red-800"
+                  disabled={busy}
+                  onClick={() => void remove('hard')}
+                >
+                  정말 완전 삭제
+                </button>
+              )}
             </div>
           </div>
         </div>
