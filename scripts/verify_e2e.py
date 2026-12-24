@@ -280,6 +280,8 @@ class Verifier:
             for p in (pid, pid2):
                 r = self.c.delete(f"/projects/{p}", headers=ha)
                 self.check(f"Z cleanup project {p}", r.status_code == 200, r.status_code)
+                gone = self.c.get(f"/projects/{p}", headers=ha)
+                self.check(f"Z2 삭제한 프로젝트는 조회 불가(404)", gone.status_code == 404, gone.status_code)
 
         passed = sum(1 for _, ok in self.results if ok)
         print(f"\nSUMMARY: {passed}/{len(self.results)} passed")

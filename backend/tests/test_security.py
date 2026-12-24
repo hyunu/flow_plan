@@ -265,3 +265,75 @@ def test_request_log_written_as_json(client, caplog):
     assert data["path"] == "/health"
     assert data["status"] == 200
     assert data["duration_ms"] >= 0
+
+
+def test_delete_project_purges_related_data(client, admin):
+    """프로젝트 삭제 시 연관 데이터(태스크·이력·예측·챌린지·리포트 등)를 모두 제거한다."""
+    from datetime import date
+
+    h = _auth(admin["access_token"])
+    r = client.post("/projects", headers=h, json={"name": "삭제 대상 프로젝트"})
+    assert r.status_code == 200, r.text
+    pid = r.json()["id"]
+    a = client.post("/tasks", headers=h, json={"project_id": pid, "title": "A",
+        "plan_start": "2027-02-01", "plan_end": "2027-02-05", "workload": 40}).json()["id"]
+    b = client.post("/tasks", headers=h, json={"project_id": pid, "title": "B",
+        "plan_start": "2027-02-08", "plan_end": "2027-02-10", "workload": 24}).json()["id"]
+    client.post("/dependencies", headers=h, json={"predecessor_id": a, "successor_id": b, "dependency_type": "FS"})
+    client.post(f"/tasks/{a}/assignments", headers=h, json={"user_id": 1, "workload_hours": 40})
+    client.put(f"/tasks/{a}", headers=h, json={"plan_end": "2027-02-04", "change_reason": "삭제 테스트"})
+    client.post(f"/projects/{pid}/ai-risk-analysis", headers=h)
+    client.post("/challenges/generate", headers=h)
+    client.post(f"/reports/weekly/generate/{pid}", headers=h)
+    client.get(f"/dashboard/projects/{pid}", headers=h)
+    client.post(f"/projects/{pid}/presence", headers=h, json={"task_id": a})
+    client.post("/reports/daily/generate", headers=h)
+
+    from app.core.database import SessionLocal
+    from app.models.entities import (
+        AIAnalysis, Baseline, Challenge, DailyReport, EditPresence, Forecast, Milestone, Project,
+        ProjectCalendar, ProjectMember, ProjectCalendarEntry, ProgressSnapshot, ScheduleChange,
+        Task, TaskAssignment, TaskDependency, WeeklyReport,
+    )
+
+    db = SessionLocal()
+    try:
+        db.add(Milestone(project_id=pid, name="오픈"))
+        db.add(Baseline(project_id=pid, snapshot="{}"))
+        db.commit()
+        rep = db.query(DailyReport).filter_by(user_id=1, report_date=date.today()).first()
+        assert "삭제 대상 프로젝트" in rep.content
+        cal_ids = [c[0] for c in db.query(ProjectCalendar.id).filter_by(project_id=pid).all()]
+    finally:
+        db.close()
+
+    r = client.delete(f"/projects/{pid}", headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["purged"]["projects"] == 1
+    assert client.get(f"/projects/{pid}", headers=h).status_code == 404
+
+    db = SessionLocal()
+    try:
+        db.expire_all()
+        assert db.get(Project, pid) is None
+        assert db.query(Task).filter_by(project_id=pid).count() == 0
+        assert db.query(TaskDependency).filter(
+            (TaskDependency.predecessor_id.in_([a, b])) | (TaskDependency.successor_id.in_([a, b]))
+        ).count() == 0
+        assert db.query(TaskAssignment).filter(TaskAssignment.task_id.in_([a, b])).count() == 0
+        assert db.query(ScheduleChange).filter(ScheduleChange.task_id.in_([a, b])).count() == 0
+        assert db.query(Milestone).filter_by(project_id=pid).count() == 0
+        assert db.query(Baseline).filter_by(project_id=pid).count() == 0
+        assert db.query(Forecast).filter_by(project_id=pid).count() == 0
+        assert db.query(Challenge).filter_by(project_id=pid).count() == 0
+        assert db.query(WeeklyReport).filter_by(project_id=pid).count() == 0
+        assert db.query(AIAnalysis).filter_by(project_id=pid).count() == 0
+        assert db.query(ProgressSnapshot).filter_by(project_id=pid).count() == 0
+        assert db.query(EditPresence).filter_by(project_id=pid).count() == 0
+        assert db.query(ProjectMember).filter_by(project_id=pid).count() == 0
+        assert db.query(ProjectCalendar).filter_by(project_id=pid).count() == 0
+        assert db.query(ProjectCalendarEntry).filter(ProjectCalendarEntry.calendar_id.in_(cal_ids)).count() == 0
+        rep = db.query(DailyReport).filter_by(user_id=1, report_date=date.today()).first()
+        assert "삭제 대상 프로젝트" not in (rep.content if rep else "")
+    finally:
+        db.close()
