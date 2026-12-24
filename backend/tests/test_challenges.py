@@ -351,3 +351,24 @@ def test_forecast_milestones_follow_forecast_curve():
     assert fm[1] == date(2026, 10, 20)  # 계획 시점 진척 50%에 예측 곡선이 도달하는 날
     assert fm[2] == date(2026, 11, 30)  # 마지막 마일스톤 = 예측 완료일
     assert 3 not in fm  # 완료 마일스톤은 마커 없음
+
+
+def test_admin_with_only_deleted_memberships_gets_challenges_and_report(db):
+    """admin이 삭제된 프로젝트의 멤버십만 가져도 활성 프로젝트 기준으로 챌린지·리포트가 생성된다."""
+    from app.models.entities import ProjectMember
+
+    admin = db.query(User).filter_by(username="admin").one()
+    ghost = Project(name="삭제된 검증 프로젝트", manager_id=admin.id, is_deleted=True)
+    db.add(ghost)
+    db.flush()
+    db.add(ProjectMember(project_id=ghost.id, user_id=admin.id, role_in_project="manager"))
+    db.commit()
+    assert admin.memberships  # 멤버십이 비어있지 않지만 전부 삭제된 프로젝트
+
+    generate_user_challenges(db, admin)
+    open_ch = db.query(Challenge).filter_by(user_id=admin.id, status="open").all()
+    assert open_ch, "삭제된 프로젝트 멤버십만 있어도 활성 프로젝트의 챌린지가 생성돼야 한다"
+
+    rep = generate_daily_report(db, admin)
+    assert "볼 프로젝트가 없습니다" not in rep.content
+    assert "Project A" in rep.content

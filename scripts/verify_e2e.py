@@ -264,6 +264,16 @@ class Verifier:
                    f"planned={db2['planned_finish']} forecast={db2['forecast_finish']} "
                    f"delay={db2['expected_delay_days']} risk={db2['risk_level']}")
 
+        # 시나리오 7: 관리자 챌린지·일일 리포트 생성 (삭제된 프로젝트 멤버십만 있어도 활성 프로젝트 기준)
+        rc = self.c.post("/challenges/generate", headers=ha)
+        chs = rc.json() if rc.status_code == 200 else []
+        self.check("I1 관리자 오늘의 챌린지 생성", rc.status_code == 200 and len(chs) > 0, f"{len(chs)}건")
+        rrep = self.c.post("/reports/daily/generate", headers=ha)
+        content = (rrep.json().get("content") or "") if rrep.status_code == 200 else ""
+        self.check("I2 관리자 일일 리포트 생성(활성 프로젝트 내용 포함)",
+                   rrep.status_code == 200 and "볼 프로젝트가 없습니다" not in content
+                   and "검증: 신제품 출시 프로젝트" in content, f"len={len(content)}")
+
         if self.keep:
             print(f"KEEP project ids: {pid}, {pid2}")
         else:

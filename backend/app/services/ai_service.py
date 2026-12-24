@@ -330,6 +330,20 @@ def _task_status_for_user(result: ScheduleResult, task_id: int) -> TaskResult | 
     return None
 
 
+
+def _accessible_projects(db: Session, user: User, *, member_scope: bool) -> list[tuple[Project, bool]]:
+    """리포트·챌린지 대상 프로젝트 목록. (project, only_my)
+
+    - System Administrator / 멤버십이 전혀 없는 계정: 삭제되지 않은 전체 프로젝트(전체 태스크)
+    - 그 외: 삭제되지 않은 소속 프로젝트만. 소속 프로젝트가 모두 삭제됐으면 빈 목록
+      (삭제된 프로젝트 멤버십만 남아 있다고 전체 프로젝트로 폴백하지 않는다).
+    """
+    role = user.role.name if user.role else ""
+    if role == "System Administrator" or not user.memberships:
+        return [(p, False) for p in db.query(Project).filter(Project.is_deleted.is_(False)).all()]
+    active = [m for m in user.memberships if not m.project.is_deleted]
+    return [(m.project, member_scope) for m in active]
+
 def generate_user_challenges(
     db: Session, user: User, today: date | None = None, *, polish: bool = False
 ) -> list[Challenge]:
@@ -344,17 +358,9 @@ def generate_user_challenges(
     role = user.role.name if user.role else ""
     member_only = role == "Project Member"
 
-    if memberships:
-        # 멤버는 담당 Task만, PM은 소속 프로젝트 전체
-        projects: list[tuple[Project, bool]] = [
-            (m.project, member_only) for m in memberships if not m.project.is_deleted
-        ]
-    else:
-        # 멤버십 없는 관리자 등: 전체 프로젝트 전반의 리스크를 챌린지로
-        projects = [
-            (p, False)
-            for p in db.query(Project).filter(Project.is_deleted.is_(False)).all()
-        ]
+    # 멤버는 담당 Task만, PM은 소속 프로젝트 전체, 관리자는 전체 활성 프로젝트.
+    # (삭제된 프로젝트 멤버십만 남은 경우 빈 목록으로 끝나지 않도록 관리자는 전체로 폴백)
+    projects = _accessible_projects(db, user, member_scope=member_only)
 
     for project, only_my in projects:
         result = compute_project_schedule(db, project, today)
@@ -649,12 +655,7 @@ def _bullet_tasks(tasks: list[TaskResult], limit: int = 8) -> str:
 
 def generate_daily_report(db: Session, user: User, today: date | None = None) -> DailyReport:
     today = today or date.today()
-    if user.memberships:
-        project_rows: list[tuple[Project, bool]] = [
-            (m.project, True) for m in user.memberships if not m.project.is_deleted
-        ]
-    else:
-        project_rows = [(p, False) for p in db.query(Project).filter(Project.is_deleted.is_(False)).all()]
+    project_rows = _accessible_projects(db, user, member_scope=True)
 
     blocks: list[str] = [
         f"# {today.isoformat()} 일일 리포트 — {user.name}",
